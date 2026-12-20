@@ -1,0 +1,27 @@
+SUMMONING KEY  |  Quick start
+Trisadox | 364045616+Trisadox@users.noreply.github.com
+THIS MATERIAL IS NOT MADE OR SUPPORTED BY ACTIVISION.
+
+1. Install Call of Duty: World at War in Steam on Windows. Start the regular
+   game once (not Multiplayer), reach the menu, then quit. Keep Steam open.
+2. Right-click the downloaded ZIP and choose Extract All. Open that folder.
+3. Double-click Summoning Key.exe. No administrator rights are required.
+4. If you see "Setup required", use Game folder. In Steam, right-click
+   World at War > Manage > Browse local files. Choose that exact folder.
+5. Pick an original map and click Play solo. Select the regular game in
+   Steam if prompted. Leave Summoning Key open until the game has closed.
+
+For a custom map, install it from its original author first. The launcher
+does not include maps or install any other software. If you have a ZIP,
+extract the map folder directly into this location (press Windows+R):
+%LOCALAPPDATA%\Activision\CoDWaW\mods
+
+Example: mods\ExampleMap\mod.ff, NOT mods\ExampleMap\ExampleMap\mod.ff.
+Use Refresh if needed. Try Open menu if a map needs its own start screen.
+
+Some community maps and their extra FOV / Quit to desktop features need
+T4M Enhanced R49. It is optional for the original maps. Read the release
+instructions before installing: https://github.com/JBShady/T4M-Enhanced/releases/tag/r49
+
+Guide.txt covers co-op, graphics tuning, settings, backups and removal.
+Help and updates: https://github.com/Trisadox/Summoning-Key

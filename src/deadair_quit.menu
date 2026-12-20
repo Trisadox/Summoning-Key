@@ -1,0 +1,23 @@
+#include "ui/menudef.h"
+#define CHOICE_SIZE_X 180
+#define CHOICE_SIZE_Y 22
+#define CHOICE_X_START 78
+#define CHOICE_Y_START 230
+#define CHOICE_SEP_OFFSET_Y -2
+#define CHOICE_GROUP "deadair_exit"
+#include "ui_mp/menustyle.inc"
+#include "ui/choices_setup_common.menu"
+
+#define EXIT_TO_DESKTOP ( dvarbool( deadair_quit ) && dvarbool( zombiemode ) && !dvarbool( onlinegame ) && !dvarbool( systemlinkparty ) && !dvarbool( splitscreen ) )
+{
+    #include "ui_mp/popupstyle.inc"
+    #include "ui/choices_setup_popmenu.menu"
+    menuDef
+    {
+        CENTER_POPUP_SETUP_ONOPEN( popup_nosave_quit, 3, close self; open "pausedmenu";, setfocus resume_game, 1 )
+        CHOICE_POPMENU_TITLE( "@MENU_QUIT_WARNING" )
+        CHOICE_BUTTON_FOCUS_VIS_EX( 2, "@MENU_RESUMEGAME_CAP", close self; close "pausedmenu";, play "mouse_over";, ;, 1, name resume_game )
+        CHOICE_BUTTON_VIS( 3, "Quit to desktop", exec "quit";, when( EXIT_TO_DESKTOP ) )
+        CHOICE_BUTTON_VIS( 3, "@PLATFORM_QUIT_CAP", close self; setdvar ui_skipMainLockout "1"; exec "disconnect";, when( !EXIT_TO_DESKTOP ) )
+    }
+}

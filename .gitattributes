@@ -1,0 +1,9 @@
+* text=auto
+*.cmd text eol=crlf
+*.gsc text eol=lf
+*.menu text eol=lf
+*.ff binary
+*.iwd binary
+*.ico binary
+*.jpg binary
+*.png binary

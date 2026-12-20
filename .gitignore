@@ -1,0 +1,17 @@
+/dist/
+/build/
+*.exe
+*.pdb
+*.dll
+*.log
+*.bak
+*.zip
+*.zip.sha256
+*.7z
+*.tmp
+__pycache__/
+*.pyc
+Preview.png
+CoopPreview.png
+.vs/
+Thumbs.db

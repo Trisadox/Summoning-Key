@@ -1,0 +1,187 @@
+SUMMONING KEY  |  World at War Zombies  /  Steam edition
+Trisadox | 364045616+Trisadox@users.noreply.github.com
+THIS MATERIAL IS NOT MADE OR SUPPORTED BY ACTIVISION.
+Free, noncommercial community launcher and helpers for the retail game.
+
+Summoning Key keeps your existing library, artwork, and preferences. The
+DeadAir data folder and deadair_camera helper retain their original names
+for compatibility; you do not need to move or rename them.
+
+Each player needs Windows, .NET Framework 4.8, Steam and their own installed
+Steam copy of Call of Duty: World at War (App 10090). Run the game at least once
+to complete Steam setup. Choose the Singleplayer / Co-op client if asked, not
+the competitive Multiplayer executable. No Plutonium installation is needed.
+
+OPTIONAL FRIEND PACK (not included in this download)
+Skip this section unless you already have the matching Lost Property bundle.
+Extract the outer ZIP into a folder. Leave Backrooms.zip beside Summoning Key.exe.
+Run Summoning Key.exe and choose Yes to install Lost Property when prompted.
+It copies only the four map files into the vanilla mods folder. No existing
+map is overwritten. If you already have another version, back it up outside
+both mods folders before running the manager again. Do not mix map versions.
+
+PLAY TOGETHER WITH OFFLINE WAW PROFILES
+Use the normal Steam client. If WaW asks you to create an online profile,
+choose No or Cancel and stay offline in the game. Do not select Go Online.
+The host and guest still need their own copies of the game. Give each player
+a different local name. Summoning Key does not create accounts or replace the game.
+
+On both PCs select the same map and click Co-op. Copy code gives your friend
+a map identifier and a fingerprint of the custom game files. Pasting the other
+player's code compares builds locally. This is not a network address or an
+invite. World at War, not Summoning Key, hosts the match and connects the players.
+
+1. On the same network: select Home LAN. Choose your own Wi-Fi or Ethernet
+   adapter on each PC. Guest Wi-Fi with device isolation will not work.
+
+   In different homes: both install the same virtual Ethernet app first.
+   Radmin VPN: https://www.radmin-vpn.com/help/index.html
+   One player creates a private network. The other joins it. Only share the
+   network details privately with trusted friends. No Radmin Server is needed.
+   Alternative: https://docs.zerotier.com/start/ - join the same private
+   ZeroTier network, authorize both PCs and ensure broadcasts are allowed.
+   In Summoning Key choose Virtual LAN > Refresh on both PCs. Select your OWN
+   adapter, never the friend's address. The list also supports Hamachi.
+   Tailscale alone does not forward the LAN discovery broadcasts WaW needs.
+
+2. Host: click Host LAN. If the main menu appears, select Cooperative > Host
+   LAN. Under Game Setup select Nazi Zombies and the map. Wait in the lobby.
+3. Guest: choose Player 2, then Find LAN. Additional guests use 3 and 4.
+   In Cooperative > Find Game, cycle Source to LAN, refresh and join the host.
+4. Start the match after everyone is in the lobby.
+
+The manager passes each selected adapter's local IPv4 address and distinct
+game ports (host 28960, guests 28961-28963) to WaW. It does not set up a VPN,
+open ports or change firewall rules. Check your chosen adapter, LAN discovery
+and WaW firewall permissions if the lobby is missing. Leave the firewall on.
+If the game rejects the session, compare map codes, game version and region.
+Some vanilla editions may still reject offline LAN play; this does not repair
+account registration, license issues or game compatibility problems.
+
+PLAY SOLO
+Play solo, Enter or a double click sends the selected map to Steam. For the four
+original maps, Summoning Key skips the startup cinematic so it cannot interrupt the
+local connection. Open menu loads the selected mod without starting a match.
+Copy command supplies the console command if a custom map needs a manual
+start. As in UGX Map Manager, Open menu selects the mod and Play solo also
+starts the map ID from its arena file. EXE installers are not run again.
+Third-party maps start without forced console logging to avoid script errors.
+For community maps with T4M R49, use Play solo, then Esc > Quit > Quit
+to desktop. Summoning Key temporarily supplies a mod_ex.ff confirmation menu and
+removes it on exit. It never replaces an existing third-party mod_ex.ff.
+Open menu and co-op keep their usual behavior. A mod with its own mod_ex.ff,
+a replacement pause menu or an unsupported installation path may require
+you to exit WaW manually. No original map file is edited.
+
+Keep Summoning Key running for solo auto-exit on the originals and Backrooms.
+It tracks only the launch-tagged CoDWaW.exe, never Steam.
+Summoning Key checks console.log in the game's mods or main folder and the
+corresponding AppData folder, using only the log tagged for this launch.
+After a confirmed quit and unload, it can close a stalled solo game after
+five seconds without log progress. Co-op and menu launches do not auto-exit:
+players can stay in their lobby between games. Close WaW to switch mods.
+
+SOLO FIELD OF VIEW
+Drag Solo FOV before Play solo or focus it and use the arrow keys. Home sets
+65 (stock) and End sets 120. One setting applies across maps. The default is
+110; your choice is saved in %LOCALAPPDATA%\DeadAir\fov.txt. Changes take
+effect at the next solo launch, not during a running match or in co-op.
+Original maps above 65 use a small local mods\deadair_camera helper. Its
+camera_weapons.iwd is selected at launch to match the weapon models in each
+of the four original maps, including Shi No Numa's Arisaka and sawed-off
+shotgun. At wide settings the helper brings the hands closer and slightly lower
+to reduce exposed sleeves and floating magazines. It eases back to the normal
+position as you aim, without changing the world FOV during melee or reloads.
+It does not replace the original animations. Summoning Key installs missing helper
+files and upgrades known, unmodified camera and weapon files automatically. At 65
+the originals use the base game. For third-party maps, Play solo uses
+T4M R49's user FOV adjustment. Summoning Key reads the spawn camera in the mod's
+IWD scripts, falling back to 65 degrees (71 for Kino). If the camera is
+set by other scripts, enter the unadjusted base angle under UGX details.
+For every community map in Play solo above 65 degrees, T4M also moves the
+weapon closer and lower during hip fire, reloads and melee, blending back to
+normal at full aim. This is automatic, even without a UGX catalog match. It
+changes framing, not the animations or the map's files. A custom weapon rig
+can still show clipping. Keep Summoning Key open until WaW exits so it can restore
+your previous T4M camera settings.
+Backrooms: Lost Property reads the slider setting directly.
+
+F5 rescans installed maps. Ctrl+F focuses search. The manager reads:
+  %LOCALAPPDATA%\Activision\CoDWaW\mods
+  <WaW>\mods and <WaW>\zone\<language>
+Keep each mod folder directly inside a mods directory. Do not put ZIP files
+or an extra wrapper folder there. A valid custom map normally contains a
+level .ff, a mod.ff and at least one .iwd. A map and its mod folder can have
+different names. Spaces in mod folder names are supported; the internal map ID
+must not contain spaces. Arena metadata and filenames determine how to launch;
+online release information only changes the display.
+Some maps require a separate runtime, such as T4M R49 for Kino: Rezurrection
+1.06. Summoning Key does not install game-wide dependencies.
+Some unusual packages may require their own launcher. Check Map folders for
+duplicate, nested or unreadable packages. Keep only one version of a mod.
+
+UGX RELEASES AND GALLERY
+Install a map using its installer as usual. Summoning Key watches both mod folders,
+rescans after file changes settle and retries incomplete archives. If one new
+map is visible under the current filters, it selects that map. F5 can also rescan.
+Playable entries in a package's arena files take priority over filename guesses,
+so support rooms stay out of the list without removing their files. The launcher
+never downloads or runs installers. While WaW is open, rescans are deferred.
+The bundled WaW release catalog is matched locally against titles, folders
+and map IDs. Summoning Key checks recent UGX release pages, fetches matched posts
+and caches supported author images and video thumbnails. The app sends no
+local map list, files or profile data. It checks local loading screens, level
+shots and menu art by map name, then shared artwork for single-map packages.
+Supported UGX image links include direct images and forum-proxied screenshots.
+If the title or preview is missing or wrong, use UGX details to select a
+release, paste its first-page URL and click Look up, or use local details
+only. Click Save. Deleted or inaccessible images cannot be retrieved.
+Click a banner for the full image. Use the arrows or the left and right keys
+to browse. Escape closes the viewer. Artwork is read offline from
+%LOCALAPPDATA%\DeadAir\Gallery. Built-in illustrations cover missing images.
+Kino screenshots: smasher248's UGX release, original post:
+https://www.ugx-mods.com/forum/map-releases/29/kino-rezurrection-1-06-may-26/8435/
+The four originals use their loading screens and selection art directly
+from your local game archives when available. No Python install is required.
+
+Game folder overrides discovery for this app only, not Steam's installation
+path. Choose the Steam library folder for the game itself, specifically the one
+containing CoDWaW.exe, main and zone, not the mods directory. The game folder
+override is %LOCALAPPDATA%\DeadAir\game-path.txt. Remove it to return to
+automatic detection. Summoning Key leaves the Steam installation and UGX untouched.
+
+OPTIONAL PERFORMANCE TUNING (T4M R49 with DXVK)
+No graphics settings are installed automatically. If the game runs poorly:
+1. Quit WaW. In Steam, right-click World at War > Manage > Browse local files.
+2. Open CoDWaW_d3d9.log and find the active "Device :" line. If it names
+   integrated graphics instead of the dedicated GPU, back up dxvk.conf.
+3. Edit dxvk.conf in Notepad. Keep the existing settings. Add these lines
+   under [CoDWaW.exe] (create that heading only if missing):
+
+   [CoDWaW.exe]
+   dxvk.deviceFilter = "YOUR DEDICATED GPU"
+   d3d9.maxFrameRate = 144
+
+   Replace the text in quotes with a unique part of YOUR GPU's actual name
+   from the log, or omit the filter entirely if the correct GPU is active.
+   144 is just an example for a 144 Hz monitor. Choose a frame rate your PC
+   can sustain. A filter with no match can prevent the game from starting.
+4. Restart and check the log for the correct device and active cap. Only
+   when DXVK is limiting FPS, try disabling the second limiter: quit WaW,
+   back up config.cfg in %LOCALAPPDATA%\Activision\CoDWaW\players\profiles
+   under your active profile, and change the com_maxfps line to:
+
+   seta com_maxfps "0"
+
+5. Restore the backups with WaW closed if it feels worse or fails to start.
+   Do not copy another player's profile or change config_mp.cfg.
+
+REMOVAL
+Quit WaW first, let the launcher finish cleanup, then close the launcher.
+Delete the extracted launcher folder. Leave your maps and profiles alone.
+Optional: remove the DeadAir settings folder and deadair_camera helper only
+if you no longer use them. Other maps may still require T4M. To revert T4M,
+follow its own instructions and restore your game backup.
+
+Source, build instructions and troubleshooting:
+https://github.com/Trisadox/Summoning-Key
