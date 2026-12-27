@@ -23,9 +23,9 @@ You need your own installed [Steam copy of World at War](https://store.steampowe
 3. **Open `Summoning Key.exe`.** The launcher finds your Steam library, the four original maps and any installed mods. If you see **Setup required**, use [Game folder](#troubleshooting).
 4. **Pick a map → Play solo.** Try Nacht der Untoten first. Keep Summoning Key open until the game closes so it can restore temporary settings and map files.
 
-**Upgrading from 1.0 or 1.1?** Close WaW, wait for the launcher to finish cleanup, then close it. Extract the **whole new ZIP** to a fresh folder and update any shortcuts. Don't copy just the EXE. Your maps, profiles and **Record solo** preference stay in place.
+**Upgrading?** Close WaW, wait for the launcher to finish cleanup, then close it. Extract the **whole new ZIP** to a fresh folder and update any shortcuts. Don't copy just the EXE. Your maps, profiles and **Record solo** preference stay in place.
 
-**New in 1.2:** Open [Recording](#record-solo-with-obs-studio) to choose an encoder, change quality and save a two-second test clip. Recording no longer requires an AMD AV1 GPU.
+**New in [1.1](docs/Release-1.1.md):** [Browse and install maps](#install-your-first-custom-map), share your current map on Discord and [configure OBS recording](#record-solo-with-obs-studio) for your hardware. If you already have an earlier 1.1 build, look for **Recording** beside **Record solo**. If the button is missing, download the current ZIP.
 
 ![Summoning Key showing Bowser's Castle, Cheese Cube Unlimited and the four original Zombies maps, with the Bowser's Castle gallery open](docs/library.png)
 
