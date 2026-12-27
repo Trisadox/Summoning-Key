@@ -25,9 +25,9 @@ You need your own installed [Steam copy of World at War](https://store.steampowe
 
 **Upgrading from 1.0?** Close WaW, wait for the launcher to finish cleanup, then close it. Extract the **whole new ZIP** to a fresh folder and update any shortcuts. Don't copy just the EXE. Your maps and profiles stay in place.
 
-![The library with Browse maps, Record solo, the 110° Solo FOV slider, Co-op and Play solo](docs/library.png)
+![Summoning Key showing Bowser's Castle, Cheese Cube Unlimited and the four original Zombies maps, with the Bowser's Castle gallery open](docs/library.png)
 
-*Sample library with built-in artwork. Backrooms is an example of a separately installed map.*
+*The installed library shows [Bowser’s Castle](https://www.ugx-mods.com/forum/map-releases/29/bowsers-castle/18561/) by Drew629. Use the arrows to browse its six screenshots.*
 
 ## Install your first custom map
 
@@ -36,9 +36,9 @@ You need your own installed [Steam copy of World at War](https://store.steampowe
 3. Choose **Install** for a release you trust. Select the map package if prompted. Summoning Key downloads it, extracts the map files, checks that the level appears in the library and removes the temporary download.
 4. Choose **Show installed → Play solo**. No need to move files or run the installer yourself.
 
-![Browse maps showing a winter search, release dates, source tabs and the Install and Download buttons](docs/browse.png)
+![Browse maps showing seven results for winter, with the snowy courtyard in Winter Dust 2 and releases from Call of Duty Repo and UGX Mods](docs/browse.png)
 
-*Example search using the bundled catalog and a sample illustration. Live previews depend on the source.*
+*Searching for `winter` brings up [Winter Dust 2](https://callofdutyrepo.com/2026/12/13/winter-dust-2-t4m/) by [BlackRaven](https://www.ugx-mods.com/forum/map-releases/29/winter-dust-2-t4m/24929/), with its preview from Call of Duty Repo.*
 
 | Choose | What happens |
 | --- | --- |

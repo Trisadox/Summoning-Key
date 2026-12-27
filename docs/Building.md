@@ -76,7 +76,9 @@ Keep `7zip\License.txt` with the helper (GNU LGPL, BSD and unRAR terms). [Corres
 
 ## Package a Windows release
 
-Use a clean checkout. The offline checks generate `dist\Preview.png` and `dist\CatalogPreview.png` with sample data and built-in artwork. Review them before updating `docs\library.png` and `docs\browse.png`. Do not package the previews, `Checks.exe`, developer backups, installed maps, downloaded screenshots, local game data, configuration files, or the SDK.
+Use a clean checkout. Do not package previews, `Checks.exe`, developer backups, installed maps, downloaded screenshots, local game data, configuration files, or the SDK.
+
+For README screenshots, use an installation with the game and gallery artwork available. From `dist`, run `.\Checks.exe --screenshots bcast winter` (replace `bcast` with an installed map ID and `winter` with the desired search). This opt-in command renders the actual library to `LibraryPreview.png` and waits for the map browser's normal source preview before saving `CatalogPreview.png`. It can refresh the public catalog and cache. Review both images for accurate artwork and private information before copying them to `docs\library.png` and `docs\browse.png`. Credit the selected releases in the README. The offline test fixture `Preview.png` is not a release screenshot.
 
 Run this from the root after adding the helper and passing `.\build.cmd test`. This includes the matching 7-Zip source inside the ZIP so players only need one file.
 

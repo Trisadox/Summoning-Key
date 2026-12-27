@@ -1302,6 +1302,24 @@ namespace SummoningKey
         [STAThread]
         public static void Main(string[] args)
         {
+            if(args.Length==3 && args[0]=="--screenshots")
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                var library=new Library(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                using(var main=new Manager(library))
+                {
+                    main.CreateControl();
+                    var map=library.Maps.Single(m=>m.Id==args[1] && m.Issue==null);
+                    main.List.SelectedItem=map;
+                    Verify(library.SetupIssue==null && library.Warnings.Count==0,"Resolve library warnings before capturing.");
+                    Verify(library.Maps.All(m=>m.Stock || m.Cover!="custom"),"Wait for the installed map artwork to load.");
+                    Console.WriteLine(main.Banner.AccessibleName);
+                    SaveLibrary(main,"LibraryPreview.png");
+                }
+                SaveBrowser(library,args[2]);
+                return;
+            }
             if(args.Length==2 && args[0]=="--obs-sample"){RecordSample(args[1]);return;}
             if(args.Length==1 && args[0]=="--obs")
             {
@@ -1381,7 +1399,7 @@ namespace SummoningKey
         }
         static void SampleLibrary(string root)
         {
-            // Never put a player's installed mods, paths or network names in a release image.
+            // Offline checks never use the player's own library or network settings.
             string sample=Path.Combine(root,"Preview");
             string steam=Path.Combine(sample,"Steam");
             string game=Path.Combine(steam,"steamapps","common","World at War");
@@ -1424,7 +1442,26 @@ namespace SummoningKey
                 foreach(var item in lib.Maps) item.Bytes=sizes[item.Cover];
                 main.List.SelectedItem=lib.Maps.Single(entry=>entry.Cover=="backrooms");
                 Console.WriteLine("Selected gallery: "+main.Banner.AccessibleName);
-                using(var bmp=new Bitmap(main.ClientSize.Width,main.ClientSize.Height))
+                SaveLibrary(main,"Preview.png");
+                Verify(main.List.Items.Count==lib.Maps.Count,"Initial list");
+                main.Search.Text="nazi_zombie_factory";
+                Verify(main.List.Items.Count==lib.Maps.Count(x=>x.Id=="nazi_zombie_factory"),"Search by identifier");
+                Verify(main.CurrentActivity().details=="Der Riese","Presence follows selected title, not the file name");
+                Verify(main.CurrentActivity().Image.Contains("zwr.gg/uploads/"),"Original map should use public map art");
+                main.Search.Text="!unlikely-no-map!";
+                Verify(main.List.Items.Count==0,"Empty state");
+                Verify(main.CurrentActivity().state=="Browsing maps" && main.CurrentActivity().Image.EndsWith("SummoningKey.png"),
+                    "Empty list clears the previous map and image");
+                main.Search.Clear();
+                Verify(main.List.Items.Count==lib.Maps.Count,"Reset search");
+                locations=CheckMenu(main);
+            }
+            Verify(locations.IsDisposed,"Folder menu outlived the manager");
+        }
+        static void SaveLibrary(Manager main,string path)
+        {
+            using(var bmp=new Bitmap(main.ClientSize.Width,main.ClientSize.Height))
+            {
                 using(var g=Graphics.FromImage(bmp))
                 {
                     using(var frame=new Bitmap(main.Width,main.Height))
@@ -1467,40 +1504,31 @@ namespace SummoningKey
                         var r=new Rectangle(main.List.Left,main.List.Top+i*main.List.ItemHeight,main.List.Width,main.List.ItemHeight);
                         main.DrawRow(main.List,new DrawItemEventArgs(g,main.List.Font,r,i,i==main.List.SelectedIndex?DrawItemState.Selected:DrawItemState.None));
                     }
-                    bmp.Save("Preview.png");
                 }
-                Verify(main.List.Items.Count==lib.Maps.Count,"Initial list");
-                main.Search.Text="nazi_zombie_factory";
-                Verify(main.List.Items.Count==lib.Maps.Count(x=>x.Id=="nazi_zombie_factory"),"Search by identifier");
-                Verify(main.CurrentActivity().details=="Der Riese","Presence follows selected title, not the file name");
-                Verify(main.CurrentActivity().Image.Contains("zwr.gg/uploads/"),"Original map should use public map art");
-                main.Search.Text="!unlikely-no-map!";
-                Verify(main.List.Items.Count==0,"Empty state");
-                Verify(main.CurrentActivity().state=="Browsing maps" && main.CurrentActivity().Image.EndsWith("SummoningKey.png"),
-                    "Empty list clears the previous map and image");
-                main.Search.Clear();
-                Verify(main.List.Items.Count==lib.Maps.Count,"Reset search");
-                locations=CheckMenu(main);
+                bmp.Save(path);
             }
-            Verify(locations.IsDisposed,"Folder menu outlived the manager");
-            SampleBrowser(lib);
         }
-        static void SampleBrowser(Library lib)
+        static void SaveBrowser(Library lib,string query)
         {
-            // Keep the release screenshot offline, without redistributing a map author's images.
-            foreach(string source in Listing.Sources)
-                FileAt(lib.GalleryPath,source==Listing.Ugx?"recent.tsv":source+".tsv","");
             using(var browser=new MapBrowser(lib,1))
-            using(var illustration=Gallery.Preview(FieldOfView.Resource("custom.jpg")))
             {
                 browser.Opacity=0;
                 browser.ShowInTaskbar=false;
                 browser.Show();
                 var search=browser.Controls.OfType<TextBox>().Single();
-                search.Text="winter";
+                search.Text=query;
+                var preview=browser.Controls.OfType<PictureBox>().Single();
+                var results=browser.Controls.OfType<ListBox>().Single(b=>b.AccessibleName=="Map results");
+                var update=browser.Controls.OfType<ActionButton>().Single(b=>b.Text=="Update listings" || b.Text=="Stop update");
+                var clock=Stopwatch.StartNew();
+                while((preview.Image==null || update.Text=="Stop update") && clock.ElapsedMilliseconds<90000)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(30);
+                }
+                Verify(preview.Image!=null && update.Text=="Update listings","No completed source preview for "+query);
+                Console.WriteLine("Browse maps: "+results.SelectedItem+" / "+preview.Image.Width+" x "+preview.Image.Height);
                 search.Select(search.TextLength,0);
-                browser.Controls.OfType<PictureBox>().Single().Image=illustration;
-                browser.Controls.OfType<Label>().Single(l=>l.Text=="Loading preview...").Visible=false;
                 using(var frame=new Bitmap(browser.Width,browser.Height))
                 {
                     browser.DrawToBitmap(frame,new Rectangle(Point.Empty,frame.Size));
