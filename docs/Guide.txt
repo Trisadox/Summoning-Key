@@ -1,4 +1,4 @@
-SUMMONING KEY 1.1.0  |  World at War Zombies  /  Steam edition
+SUMMONING KEY 1.2.0  |  World at War Zombies  /  Steam edition
 Trisadox | 364045616+Trisadox@users.noreply.github.com
 THIS MATERIAL IS NOT MADE OR SUPPORTED BY ACTIVISION.
 Free, noncommercial community launcher and helpers for the retail game.
@@ -144,28 +144,55 @@ five seconds without log progress. Co-op and menu launches do not auto-exit:
 players can stay in their lobby between games. Close WaW to switch mods.
 
 RECORD SOLO WITH OBS STUDIO
-Check Record solo before Play solo. Uncheck it before the next launch to
-turn it off. It is off by default. Keep Summoning Key open during the game.
-Open Map folders > OBS recordings to find Videos\Summoning Key. Each MKV
-uses the map ID and start time. Open menu and co-op never start capture.
+Recording is optional and off by default. Install 64-bit OBS Studio 32
+using its Windows installer. Use Windows 11 and Steam WaW 1.7. OBS doesn't
+need to be open. Its profiles, scenes and hotkeys are not changed.
 
-Recording waits for gameplay. Pausing and resuming keeps one file, including
-when you cancel a restart. Confirming Restart Level finishes the current
-file even on a fast restart with no loading screen. Recording starts again
-when the level is playable. Quit stops recording. The recorder reads the
-solo map, clock, snapshot and loading flags in the launched Steam 1.7 client.
-Custom menus that do not pause the simulation may still appear in the video.
+1. Click Recording beside Record solo. The default is 2560x1440 at 60 fps,
+   Automatic encoder, Quality 18, two-second keyframes and MKV with stereo
+   AAC at 48 kHz and 256 kbps. Automatic prefers hardware AV1, then hardware
+   H.264, then CPU x264. You can also choose HEVC on supported hardware.
+2. Choose Test clip to save a two-second silent color card with the current
+   choices. It tests the encoder and file output, not game capture or FPS
+   under load. Audio and files > Open shows the output folder. The default
+   is Videos\Summoning Key. Test clips stay there until you remove them.
+3. Click Save and check Record solo before Play solo. Keep the launcher
+   open until WaW closes. Open menu and co-op never start recording.
+   Map folders > OBS recordings opens your saved location. Settings live
+   in %LOCALAPPDATA%\SummoningKey\recording.json. Reset defaults only
+   takes effect after Save. Cancel leaves your saved settings unchanged.
 
-Requires Windows 11, 64-bit OBS Studio 32 installed under Program Files and
-AMD hardware AV1 encoding. The launcher uses OBS Game Capture and application
-audio only. No microphone or desktop capture, profile changes or WebSocket
-password are needed. If capture fails, check the launcher status and close
-other programs capturing the same game.
+VIDEO: Choose a resolution or type even dimensions. Match the game's aspect
+ratio. For lower load try 1920x1080 at 30 fps or 1280x720 at 30 fps. Choose
+AMD AMF, NVIDIA NVENC, Intel Quick Sync or CPU x264. Hardware availability
+depends on the GPU, driver and OBS modules. If an explicit choice fails,
+try Automatic or CPU x264 with the veryfast preset. Leave adapter 0 unless
+you know your graphics adapter index. Test high resolutions and FPS first.
 
-Use 2560x1440 in WaW for native detail. Output is 1440p60 AV1, Quality preset,
-CQP 18, 2-second keyframes and 48 kHz stereo AAC at 256 kbps. This targets
-visually transparent compression, not bit-for-bit lossless video. Fast motion
-and noisy scenes take more space. Use an AV1-capable player.
+Quality mode uses CQP on hardware or CRF on CPU. Try 18-23: lower numbers
+give more detail and larger files. This is not lossless. CBR targets a
+predictable size. VBR varies with the scene; NVIDIA and Intel allow a peak
+when selected explicitly. CPU VBR uses the bitrate as a cap. Keyframe
+interval 0 and B-frames Auto let the encoder choose.
+
+AUDIO AND FILES: MKV tolerates interruptions. For broad playback support,
+try H.264 with fragmented MP4 and AAC. Choose filename order and a writable
+local folder. Control game audio, volume, channels, bitrate and sample rate.
+Opus requires MKV and 48 kHz. Muting game audio leaves a silent track.
+Summoning Key never records the desktop or microphone.
+
+CAPTURE: Adjust scaling, fit, color space, range, mouse cursor and capture
+rate. By default, the recorder skips pauses and starts a new file after a
+detected restart. Cancelling a restart keeps the current file. Disable
+New file on level restart for one recording per solo launch. The 150 ms
+buffer helps exclude menu frames. Larger buffers use more GPU memory.
+The recorder reads the launched game's map, clock and snapshot flags.
+Menus that leave gameplay running may still appear. Quitting ends capture.
+
+ADVANCED: Adjust audio sync, H.264 profile and encoder-specific options
+such as AMD pre-analysis, NVENC tuning and multipass, Quick Sync latency
+and x264 tuning. Only the chosen encoder's controls apply. Start with Auto.
+If game capture fails, check the launcher status and other capture tools.
 
 SOLO FIELD OF VIEW
 Drag Solo FOV before Play solo or focus it and use the arrow keys. Home sets

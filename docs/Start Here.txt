@@ -1,4 +1,4 @@
-SUMMONING KEY 1.1.0  |  Quick start
+SUMMONING KEY 1.2.0  |  Quick start
 Trisadox | 364045616+Trisadox@users.noreply.github.com
 THIS MATERIAL IS NOT MADE OR SUPPORTED BY ACTIVISION.
 
@@ -20,9 +20,11 @@ into a fresh folder. Your maps and settings do not need to be copied.
 Your in-game scoreboard name comes from the signed-in Steam account's
 display name. Each player should sign in to their own Steam account first.
 
-Optional: check Record solo before launching to save one 1440p60 MKV per
-attempt. Find videos under Map folders > OBS recordings. Requires Windows
-11, Steam WaW 1.7, 64-bit OBS Studio 32 and an AMD hardware AV1 encoder.
+Optional: click Recording to choose your resolution, frame rate, encoder,
+audio, output folder and pause behavior. Try Test clip, then Save. Check
+Record solo before Play solo. Find videos under Map folders > OBS recordings.
+Requires Windows 11, Steam WaW 1.7 and 64-bit OBS Studio 32. Automatic tries
+hardware AV1, then hardware H.264, then CPU x264. See Guide.txt for tuning.
 For optional Discord activity, open Discord desktop, allow activity
 sharing and choose Discord > Enable in Summoning Key.
 

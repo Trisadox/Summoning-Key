@@ -32,6 +32,8 @@ Library.cs
 GameSession.cs
 PerkVisibility.cs
 ObsStudio.cs
+RecordingSettings.cs
+RecordingDialog.cs
 SoloRecording.cs
 DiscordPresence.cs
 Coop.cs

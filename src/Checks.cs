@@ -1104,7 +1104,7 @@ namespace SummoningKey
         const string LostDevice="DB_BeginRecoverLostDevice()...\r\nR_ReleaseWorld()...\r\n";
         static void SessionChecks(string root)
         {
-            var attempt=new Attempt();
+            var attempt=new Attempt(new RecordingSettings());
             Verify(attempt.Observe(0,false,0,true,0)==RecordingAction.None &&
                 attempt.Observe(200,true,1500,true,4)==RecordingAction.None &&
                 attempt.Observe(400,true,1700,true,4)==RecordingAction.Start,"Start only on advancing gameplay");
@@ -1121,7 +1121,7 @@ namespace SummoningKey
                 attempt.Observe(6950,false,0,true,0)==RecordingAction.None,"Same-map restart or quit did not finalize exactly once");
             foreach(int initial in new[]{0,4})
             {
-                var fast=new Attempt();
+                var fast=new Attempt(new RecordingSettings());
                 int next=initial^4;
                 fast.Observe(0,true,5000,true,initial);
                 Verify(fast.Observe(200,true,5200,true,initial)==RecordingAction.Start &&
@@ -1134,6 +1134,15 @@ namespace SummoningKey
                     fast.Observe(3600,true,6000,true,initial)==RecordingAction.Stop,
                     "Fast restart with an advancing clock must split once in either direction");
             }
+            var continuous=new Attempt(new RecordingSettings{SplitRestarts=false,PauseMenus=false,BufferMs=0});
+            continuous.Observe(0,true,10,true,0);
+            Verify(continuous.Observe(10,true,20,true,0)==RecordingAction.Start &&
+                continuous.Observe(900,true,20,true,0)==RecordingAction.None &&
+                continuous.Observe(1200,true,25,true,4)==RecordingAction.Pause &&
+                continuous.Observe(1400,false,0,false,0)==RecordingAction.None &&
+                continuous.Observe(2200,true,50,true,4)==RecordingAction.None &&
+                continuous.Observe(2250,true,100,true,4)==RecordingAction.Resume && continuous.Recording,
+                "One-file mode must include pauses but exclude level reloads when selected");
             string path=Path.Combine(root,"console.log");
             File.WriteAllText(path,"logfile opened on previous session\n"+Marker+Loaded+Left+Menu+Ready);
             var log=new MatchLog(path,"nazi_zombie_backrooms",Tag);
@@ -1258,15 +1267,86 @@ namespace SummoningKey
             try {obs_source_update(source,settings);}
             finally {obs_data_release(settings);obs_source_release(source);}
         }
+        static void RecordingChecks(string root)
+        {
+            string data=Path.Combine(root,"Recorder");
+            var defaults=RecordingSettings.Load(data);
+            string chosen=defaults.Resolve(id=>id=="obs_x264" || id=="av1_texture_amf");
+            var options=defaults.VideoOptions(chosen);
+            Verify(chosen=="av1_texture_amf" && defaults.Width==2560 && defaults.Height==1440 && defaults.Fps==60 &&
+                (int)options["cqp"]==18 && (string)options["preset"]=="quality","Existing AMD recording quality changed");
+            string cpu=defaults.Resolve(id=>id=="obs_x264");
+            Verify((string)defaults.VideoOptions(cpu)["rate_control"]=="CRF","Automatic CPU selection did not map quality to CRF");
+            var custom=new RecordingSettings{Width=1280,Height=720,Fps=30,Encoder="obs_nvenc_h264_tex",Preset="P4",
+                Rate="VBR",Bitrate=5500,MaxBitrate=8000,Keyframe=3,BFrames=2,Volume=80,DateFirst=true,
+                Profile="Main",Multipass="Two passes / full",Lookahead="Off",Adaptive="On",AudioOffset=-30,
+                Folder=Path.Combine(data,"My videos \u2605"),Container="MP4",Channels=1,SampleRate=44100};
+            custom.Save(data);
+            var saved=SoloRecording.Unpack(SoloRecording.Pack(RecordingSettings.Load(data)));
+            options=saved.VideoOptions(saved.Encoder);
+            Verify(saved.Folder==custom.Folder && saved.SampleRate==44100 && saved.Volume==80 &&
+                saved.FileName("sample",new DateTime(2026,1,2)).EndsWith(" sample.mp4") &&
+                (int)options["bitrate"]==5500 && (int)options["max_bitrate"]==8000 &&
+                (string)options["preset"]=="p4" && (int)options["bf"]==2 && (string)options["profile"]=="main" &&
+                (string)options["multipass"]=="fullres" && !(bool)options["lookahead"] && (bool)options["adaptive_quantization"] &&
+                saved.AudioOffset==-30,"Settings changed in storage or worker handoff");
+            bool unavailable=false;
+            try {saved.Resolve(id=>id=="obs_x264");} catch(InvalidOperationException){unavailable=true;}
+            Verify(unavailable,"Explicit hardware choice silently switched to software");
+            foreach(var invalid in new[]{new RecordingSettings{Width=1279},new RecordingSettings{Fps=0},
+                new RecordingSettings{Encoder="unlisted"},new RecordingSettings{Folder=@"..\Other"},
+                new RecordingSettings{AudioCodec="Opus",SampleRate=44100},
+                new RecordingSettings{Encoder="obs_qsv11_v2",Preset="TU4",Rate="VBR",Bitrate=6000,MaxBitrate=4000}})
+            {
+                bool rejected=false;
+                try {invalid.Save(data);} catch(InvalidDataException){rejected=true;}
+                Verify(rejected && RecordingSettings.Load(data).Folder==custom.Folder,"Invalid settings replaced a working profile");
+            }
+            using(var dialog=new RecordingDialog(data,saved,1))
+            {
+                dialog.ShowInTaskbar=false;dialog.Opacity=0;dialog.Show();
+                var fields=dialog.Controls.OfType<Panel>().SelectMany(panel=>panel.Controls.Cast<Control>()).ToArray();
+                Func<string,ComboBox> combo=label=>fields.OfType<ComboBox>().Single(box=>box.AccessibleName==label);
+                Func<string,ActionButton> click=label=>dialog.Controls.OfType<ActionButton>().Single(b=>b.Text==label);
+                Verify(combo("Encoder preset").Text=="P4" && combo("Resolution").Text=="1280 x 720","Saved profile did not populate recording controls");
+                combo("Encoder").SelectedItem=RecordingSettings.Encoders["obs_qsv11_v2"];
+                combo("Encoder preset").SelectedItem="TU3";
+                click("Save").PerformClick();
+                var changed=RecordingSettings.Load(data);
+                Verify(changed.Encoder=="obs_qsv11_v2" && (string)changed.VideoOptions(changed.Encoder)["target_usage"]=="TU3" &&
+                    changed.Folder==custom.Folder,"Dialog did not save the selected Quick Sync preset");
+            }
+            defaults.Folder=@"D:\Recordings\Summoning Key";
+            using(var dialog=new RecordingDialog(data,defaults,1))
+            {
+                dialog.ShowInTaskbar=false;dialog.Opacity=0;dialog.Show();
+                foreach(string tab in new[]{"Video","Audio and files","Capture","Advanced"})
+                {
+                    dialog.Controls.OfType<ActionButton>().Single(b=>b.Text==tab).PerformClick();
+                    using(var frame=new Bitmap(dialog.Width,dialog.Height))
+                    {
+                        dialog.DrawToBitmap(frame,new Rectangle(Point.Empty,frame.Size));
+                        var origin=dialog.PointToScreen(Point.Empty);
+                        using(var client=frame.Clone(new Rectangle(origin.X-dialog.Left,origin.Y-dialog.Top,
+                            dialog.ClientSize.Width,dialog.ClientSize.Height),frame.PixelFormat))
+                            client.Save("Recording-"+tab+".png");
+                    }
+                }
+                dialog.Controls.OfType<ActionButton>().Single(b=>b.Text=="Reset defaults").PerformClick();
+                dialog.Controls.OfType<ActionButton>().Single(b=>b.Text=="Cancel").PerformClick();
+                Verify(RecordingSettings.Load(data).Encoder=="obs_qsv11_v2","Cancel should discard defaults");
+            }
+            Console.WriteLine("Recording profile persistence, menu, encoder mapping, validation and cancellation passed.");
+        }
         static void RecordSample(string folder)
         {
-            using(var obs=new ObsStudio())
+            using(var obs=new ObsStudio(new RecordingSettings()))
             {
                 obs.Initialize(true);
                 obs.SetSource("color_source_v3",new {width=2560,height=1440,color=0xff3040b0u});
                 Thread.Sleep(400);
                 Verify(obs.Capturing,"No OBS video source");
-                var attempt=new Attempt();
+                var attempt=new Attempt(obs.Settings);
                 int saved=0;
                 Action<long,int,int> sample=(now,time,flags)=>SoloRecording.Apply(obs,
                     attempt.Observe(now,true,time,obs.Capturing,flags),folder,"test",ref saved);
@@ -1280,7 +1360,7 @@ namespace SummoningKey
                 Thread.Sleep(1600);
                 Card(0xff20a030);
                 sample(3285,2600,4);
-                Thread.Sleep(ObsStudio.BufferMs+30);
+                Thread.Sleep(obs.Settings.BufferMs+30);
                 sample(3465,2780,4);
                 Thread.Sleep(1200);
                 sample(4665,3980,4);
@@ -1302,6 +1382,7 @@ namespace SummoningKey
         [STAThread]
         public static void Main(string[] args)
         {
+            if(args.Length==1 && args[0]=="--test-recording"){Environment.ExitCode=SoloRecording.Run(true);return;}
             if(args.Length==3 && args[0]=="--screenshots")
             {
                 Application.EnableVisualStyles();
@@ -1390,7 +1471,7 @@ namespace SummoningKey
             try
             {
                 CatalogChecks(tmp.FullName); SourceChecks(tmp.FullName); InstallChecks(tmp.FullName); Fixtures(tmp.FullName);
-                VisibilityChecks(tmp.FullName); SessionChecks(tmp.FullName); CoopChecks(tmp.FullName); DiscordChecks(); DownloadChecks(tmp.FullName);
+                RecordingChecks(tmp.FullName); VisibilityChecks(tmp.FullName); SessionChecks(tmp.FullName); CoopChecks(tmp.FullName); DiscordChecks(); DownloadChecks(tmp.FullName);
                 if(Directory.Exists(Path.Combine(Application.StartupPath,"7zip")))
                     PackageChecks(Directory.CreateDirectory(Path.Combine(tmp.FullName,"Package")).FullName);
                 SampleLibrary(tmp.FullName);

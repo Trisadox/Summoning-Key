@@ -199,6 +199,7 @@ namespace SummoningKey
         readonly string quitMenu;
         readonly ModFov modFov;
         readonly Action<string,bool> reportRecording;
+        readonly RecordingSettings recordingSettings;
         SoloRecording recording;
         readonly DateTime requestedAt;
         long nextCheck;
@@ -231,6 +232,8 @@ namespace SummoningKey
             {
                 ObsStudio.CheckInstall();
                 SoloState.CheckBuild(expectedExe);
+                recordingSettings=RecordingSettings.Load(library.Data);
+                Directory.CreateDirectory(recordingSettings.Folder);
                 reportRecording=record;
             }
             // Steam hands the request to its existing client. Never treat steam.exe as the game.
@@ -345,7 +348,7 @@ namespace SummoningKey
                 FindGame();
                 if(game!=null && reportRecording!=null && !game.HasExited)
                 {
-                    try {recording=new SoloRecording(game,Map.Id,reportRecording);}
+                    try {recording=new SoloRecording(game,Map.Id,recordingSettings,reportRecording);}
                     catch(Exception ex)
                     {
                         if(!(ex is Win32Exception || ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException)) throw;

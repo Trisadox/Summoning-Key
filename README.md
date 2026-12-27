@@ -23,7 +23,9 @@ You need your own installed [Steam copy of World at War](https://store.steampowe
 3. **Open `Summoning Key.exe`.** The launcher finds your Steam library, the four original maps and any installed mods. If you see **Setup required**, use [Game folder](#troubleshooting).
 4. **Pick a map → Play solo.** Try Nacht der Untoten first. Keep Summoning Key open until the game closes so it can restore temporary settings and map files.
 
-**Upgrading from 1.0?** Close WaW, wait for the launcher to finish cleanup, then close it. Extract the **whole new ZIP** to a fresh folder and update any shortcuts. Don't copy just the EXE. Your maps and profiles stay in place.
+**Upgrading from 1.0 or 1.1?** Close WaW, wait for the launcher to finish cleanup, then close it. Extract the **whole new ZIP** to a fresh folder and update any shortcuts. Don't copy just the EXE. Your maps, profiles and **Record solo** preference stay in place.
+
+**New in 1.2:** Open [Recording](#record-solo-with-obs-studio) to choose an encoder, change quality and save a two-second test clip. Recording no longer requires an AMD AV1 GPU.
 
 ![Summoning Key showing Bowser's Castle, Cheese Cube Unlimited and the four original Zombies maps, with the Bowser's Castle gallery open](docs/library.png)
 
@@ -84,11 +86,17 @@ For **2–4 players**, each person needs their own Steam copy, matching game and
 
 ### Record solo with OBS Studio
 
-**Off by default.** Requires Windows 11, Steam WaW 1.7, a standard 64-bit [OBS Studio](https://obsproject.com/) 32 installation under Program Files and an **AMD GPU with hardware AV1 encoding**. Leave **Record solo** unchecked on other setups. These requirements don't apply to playing maps.
+**Off by default.** Requires Windows 11, Steam WaW 1.7 and a 64-bit [OBS Studio](https://obsproject.com/) 32 installation. Recording is optional. OBS doesn't need to be open, and your OBS scenes and profiles stay unchanged.
 
-Check **Record solo** before **Play solo**. Recording waits for gameplay, pauses when the solo simulation stops and resumes in the same file. A detected level restart starts a new file when play resumes; cancelling the restart keeps the current one. Quitting ends capture. Menus that don't pause the simulation can still appear.
+1. Open **Recording** beside **Record solo**. **Video** controls resolution, FPS, encoder, preset, quality or bitrate, keyframes and B-frames. Automatic prefers hardware AV1, then hardware H.264, then CPU x264. You can explicitly choose AMD AMF, NVIDIA NVENC, Intel Quick Sync or CPU x264.
+2. **Audio and files** controls the destination, filename order, MKV or fragmented MP4, game audio and audio quality. **Capture** controls scaling, color, cursor, pause and restart behavior. **Advanced** adds audio sync and encoder-specific tuning.
+3. **Test clip** writes a two-second color card using your choices without capturing the desktop or a game. Choose **Save**, check **Record solo**, then choose **Play solo**. Open **Map folders → OBS recordings** to find your videos.
 
-Open **Map folders → OBS recordings** for timestamped MKVs in `Videos\Summoning Key`. Output is **1440p60 AV1** (Quality, CQP 18) with 48 kHz stereo AAC. This is high-quality compression, not lossless. Only game video and game audio are captured, not the desktop or microphone. OBS doesn't need to be open. The recorder reads match state from the launched solo game and does not change OBS profiles or scenes.
+![Recording settings with resolution, FPS, hardware or software encoder, quality and bitrate controls](docs/recording.png)
+
+The default is **1440p60**, Quality 18, MKV and 48 kHz stereo AAC in `Videos\Summoning Key`. For lower load, try **1080p30**. For broader playback support, choose **H.264 + MP4**. Encoder availability depends on your hardware and drivers. **Test clip** checks the encoder and file output, not game performance under load. **Reset defaults → Save** restores the starting settings.
+
+By default, recording begins with gameplay, pauses with the simulation and splits at a detected level restart. Cancelling the restart keeps the current file. For one file per session, turn off **Capture → New file on level restart**. Quitting stops recording. The recorder reads match state from the launched solo game. Menus that don't pause the simulation can still appear. Only WaW and its optional game audio are captured, not the desktop or microphone.
 
 ### Discord Rich Presence
 
@@ -115,6 +123,7 @@ Open **Map folders → OBS recordings** for timestamped MKVs in `Videos\Summonin
 | **Setup required** or no maps | In Steam, right-click World at War → **Manage → Browse local files**. Use **Game folder** in the launcher to select the folder containing `CoDWaW.exe`, `main` and `zone`, not `mods`. Press `F5`. |
 | Missing custom map | Open **Map folders → Show scan warnings** if available. Check for an extra wrapper folder, incomplete download or duplicate installation. |
 | Missing 7-Zip helper | Re-extract the entire Windows ZIP. Keep `7zip` next to `Summoning Key.exe`. GitHub's **Source code** archives are not ready-to-play builds. |
+| Recording fails or the encoder is unavailable | Open **Recording → Video**, select **Automatic** or **CPU / x264 H.264** with the **veryfast** preset, and try **Test clip**. Check that the destination is writable. Uncheck **Record solo** to play without OBS. |
 | No direct download | Try a different source, **Open mirror** or **Release page**. For browser downloads, [follow the manual steps](#install-your-first-custom-map). |
 | Online profile screen | Wait a few seconds for solo-start recovery on compatible maps. If needed, decline online profile creation, try **Open menu** and check the map's requirements. |
 | Windows blocks the EXE | The build is unsigned. Verify the download source and checksum. Don't disable Windows protection. You can also [build from source](#build-from-source). |

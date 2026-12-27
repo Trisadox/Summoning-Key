@@ -22,7 +22,9 @@ namespace SummoningKey
         int lastTime;
         long lastAdvance,readyAt;
         bool tracking,paused;
+        readonly RecordingSettings settings;
         internal bool Recording {get;private set;}
+        internal Attempt(RecordingSettings settings){this.settings=settings;}
 
         // The solo simulation clock stops in the pause menu. Unlike an Escape-key
         // toggle this also handles controllers, nested options and cancelled restarts.
@@ -33,9 +35,16 @@ namespace SummoningKey
             int current=snapFlags&ServerCountMask;
             if(!playing || (tracking && (generation!=current || time<lastTime-100)))
             {
-                bool end=Recording;
-                tracking=paused=Recording=false;
-                return end?RecordingAction.Stop:RecordingAction.None;
+                tracking=false;
+                if(!Recording) return RecordingAction.None;
+                if(settings.SplitRestarts)
+                {
+                    paused=Recording=false;
+                    return RecordingAction.Stop;
+                }
+                if(paused) return RecordingAction.None;
+                paused=true;
+                return RecordingAction.Pause;
             }
             if(!tracking)
             {
@@ -43,12 +52,12 @@ namespace SummoningKey
                 generation=current;
                 lastTime=time;
                 lastAdvance=now;
-                readyAt=now+ObsStudio.BufferMs;
+                readyAt=now+settings.BufferMs;
                 return RecordingAction.None;
             }
-            if(!capturing || (time<=lastTime && now-lastAdvance>=70))
+            if(!capturing || (settings.PauseMenus && time<=lastTime && now-lastAdvance>=70))
             {
-                readyAt=now+ObsStudio.BufferMs+30;
+                readyAt=now+settings.BufferMs+30;
                 if(Recording && !paused)
                 {
                     paused=true;
@@ -135,7 +144,7 @@ namespace SummoningKey
         [DllImport("user32.dll",CharSet=CharSet.Unicode)]
         static extern int GetClassName(IntPtr window,StringBuilder name,int length);
 
-        // OBS resolves its AMF probe and MKV muxer relative to the host executable.
+        // OBS resolves its hardware probes and file muxer relative to the host executable.
         // Stage only those helpers and our worker in a private, per-run directory.
         internal static ProcessStartInfo Prepare(string directory,string argument)
         {
@@ -143,14 +152,24 @@ namespace SummoningKey
             Directory.CreateDirectory(directory);
             string host=Path.Combine(directory,"Summoning Key Recorder.exe");
             File.Copy(Assembly.GetExecutingAssembly().Location,host);
-            foreach(string file in new[]{"obs-amf-test.exe","obs-ffmpeg-mux.exe"})
-                File.Copy(Path.Combine(ObsStudio.Bin,file),Path.Combine(directory,file));
+            File.Copy(Path.Combine(ObsStudio.Bin,"obs-ffmpeg-mux.exe"),Path.Combine(directory,"obs-ffmpeg-mux.exe"));
+            foreach(string file in new[]{"obs-amf-test.exe","obs-nvenc-test.exe","obs-qsv-test.exe"})
+                if(File.Exists(Path.Combine(ObsStudio.Bin,file)))
+                    File.Copy(Path.Combine(ObsStudio.Bin,file),Path.Combine(directory,file));
             var info=new ProcessStartInfo(host,argument){WorkingDirectory=ObsStudio.Bin,UseShellExecute=false,
                 CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
             info.EnvironmentVariables["PATH"]=ObsStudio.Bin+";"+Environment.GetEnvironmentVariable("PATH");
             return info;
         }
-        internal SoloRecording(Process game,string map,Action<string,bool> notify)
+        internal static string Pack(RecordingSettings settings)
+        {
+            return Convert.ToBase64String(Encoding.UTF8.GetBytes(settings.Serialize()));
+        }
+        internal static RecordingSettings Unpack(string text)
+        {
+            return RecordingSettings.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(text)));
+        }
+        internal SoloRecording(Process game,string map,RecordingSettings settings,Action<string,bool> notify)
         {
             string directory=Path.Combine(Path.GetTempPath(),"summoning-record-"+Guid.NewGuid().ToString("N"));
             var worker=new Process();
@@ -195,6 +214,7 @@ namespace SummoningKey
             {
                 input.WriteLine(game.Id);
                 input.WriteLine(map);
+                input.WriteLine(Pack(settings));
             }
             catch(IOException){input.Close();throw;}
         }
@@ -210,29 +230,73 @@ namespace SummoningKey
             switch(action)
             {
                 case RecordingAction.Start:
-                    string stamp=DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss-fff",CultureInfo.InvariantCulture);
-                    obs.Start(Path.Combine(folder,map+" "+stamp+".mkv"));
-                    Report("Recording  /  1440p60 AV1");break;
+                    obs.Start(Path.Combine(folder,obs.Settings.FileName(map,DateTime.Now)));
+                    Report("Recording  /  "+obs.Settings.Summary(obs.Encoder));break;
                 case RecordingAction.Pause:obs.Pause(true);Report("Recording paused");break;
                 case RecordingAction.Resume:obs.Pause(false);Report("Recording resumed");break;
                 case RecordingAction.Stop:obs.Stop();saved++;Report("Attempt saved. Waiting for gameplay.");break;
             }
         }
-        internal static int Run()
+        internal static string Test(RecordingSettings settings)
+        {
+            string directory=Path.Combine(Path.GetTempPath(),"summoning-test-"+Guid.NewGuid().ToString("N"));
+            try
+            {
+                using(var worker=Process.Start(Prepare(directory,"--test-recording")))
+                {
+                    if(worker==null) throw new InvalidOperationException("Could not start the OBS test.");
+                    var output=worker.StandardOutput.ReadToEndAsync();
+                    worker.BeginErrorReadLine();
+                    worker.StandardInput.WriteLine(Pack(settings));
+                    worker.StandardInput.Close();
+                    if(!worker.WaitForExit(45000))
+                    {
+                        worker.Kill();
+                        worker.WaitForExit();
+                        throw new IOException("The OBS test timed out. Try a lower resolution or another encoder.");
+                    }
+                    string result=null;
+                    foreach(var line in output.GetAwaiter().GetResult().Split('\n'))
+                        if(line.StartsWith(Prefix,StringComparison.Ordinal)) result=line.Substring(Prefix.Length).Trim();
+                    if(worker.ExitCode!=0 || String.IsNullOrEmpty(result))
+                        throw new InvalidOperationException(result??"OBS test failed. Check the encoder and video driver.");
+                    return result;
+                }
+            }
+            finally {if(Directory.Exists(directory)) Directory.Delete(directory,true);}
+        }
+        internal static int Run(bool test=false)
         {
             try
             {
+                if(test)
+                {
+                    var options=Unpack(Console.ReadLine());
+                    Directory.CreateDirectory(options.Folder);
+                    using(var sample=new ObsStudio(options))
+                    {
+                        sample.Initialize(true);
+                        sample.SetSource("color_source_v3",new {width=1280,height=720,color=0xff3040b0u});
+                        Thread.Sleep(options.BufferMs+350);
+                        sample.Start(Path.Combine(options.Folder,options.FileName("Summoning Key test",DateTime.Now)));
+                        Thread.Sleep(2000);
+                        sample.Stop();
+                        Report("Test saved  /  "+options.Summary(sample.Encoder));
+                    }
+                    return 0;
+                }
                 int pid=Int32.Parse(Console.ReadLine(),CultureInfo.InvariantCulture);
                 string map=Console.ReadLine();
+                var settings=Unpack(Console.ReadLine());
                 using(var game=Process.GetProcessById(pid))
                 using(var state=new SoloState(game,map))
-                using(var obs=new ObsStudio())
+                using(var obs=new ObsStudio(settings))
                 {
                     var closed=Task.Run(()=>Console.ReadLine());
-                    Directory.CreateDirectory(ObsStudio.Folder);
+                    Directory.CreateDirectory(settings.Folder);
                     obs.Initialize();
                     var clock=Stopwatch.StartNew();
-                    var attempt=new Attempt();
+                    var attempt=new Attempt(settings);
                     bool configured=false,played=false;
                     int saved=0;
                     long waiting=-1;
@@ -262,12 +326,12 @@ namespace SummoningKey
                         if(!played && now>180000) throw new IOException("No active solo game detected. Check the game version and map.");
                         if(attempt.Recording && !obs.Active) throw new IOException(obs.Error);
                         var action=attempt.Observe(now,playing,time,capturing,snapFlags);
-                        if(action!=RecordingAction.None) Apply(obs,action,ObsStudio.Folder,map,ref saved);
+                        if(action!=RecordingAction.None) Apply(obs,action,settings.Folder,map,ref saved);
                         if(attempt.Recording) played=true;
                         Thread.Sleep(15);
                     }
                     if(attempt.Recording){obs.Stop();saved++;}
-                    if(saved>0) Report("Saved "+saved+(saved==1?" recording":" recordings")+" in "+ObsStudio.Folder);
+                    if(saved>0) Report("Saved "+saved+(saved==1?" recording":" recordings")+" in "+settings.Folder);
                     else Report("No gameplay recorded.");
                 }
                 return 0;

@@ -13,8 +13,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Summoning Key")]
 [assembly: AssemblyProduct("Summoning Key")]
 [assembly: AssemblyDescription("World at War Zombies map manager")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace SummoningKey
 {
@@ -112,10 +112,11 @@ namespace SummoningKey
         readonly Timer rescan=new Timer {Interval=1400};
         readonly List<FileSystemWatcher> watchers=new List<FileSystemWatcher>();
         readonly System.Threading.CancellationTokenSource closing=new System.Threading.CancellationTokenSource();
-        readonly ActionButton refresh,settings,folder,copy,menu,play,folders,coop,details,discord,browse;
+        readonly ActionButton refresh,settings,folder,copy,menu,play,folders,coop,details,discord,browse,recording;
         readonly string discordFile;
         readonly CheckBox record;
         readonly string recordFile;
+        RecordingSettings options;
         string recordingStatus="";
         bool recordingError;
         readonly long opened=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -236,6 +237,13 @@ namespace SummoningKey
             browse=Add("Browse maps",delegate{BrowseMaps();});
             tips.SetToolTip(browse,"Search online map releases and world records (Ctrl+B).");
             recordFile=Path.Combine(lib.Data,"record-solo.txt");
+            try {options=RecordingSettings.Load(lib.Data);}
+            catch(Exception ex)
+            {
+                if(!(ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException ||
+                    ex is ArgumentException || ex is NotSupportedException)) throw;
+                loadWarning="Open Recording to repair your settings: "+ex.Message;
+            }
             record=new CheckBox{Text="Record solo",AccessibleName="Record solo with OBS Studio",Font=strong,
                 ForeColor=Theme.Light,BackColor=Theme.Panel,Checked=File.Exists(recordFile)};
             record.Click+=delegate{
@@ -244,13 +252,14 @@ namespace SummoningKey
                     if(record.Checked)
                     {
                         ObsStudio.CheckInstall();
+                        if(options==null) throw new InvalidOperationException("Open Recording and save valid settings first.");
                         Directory.CreateDirectory(lib.Data);
-                        Directory.CreateDirectory(ObsStudio.Folder);
+                        Directory.CreateDirectory(options.Folder);
                         File.WriteAllText(recordFile,"on");
                     }
                     else File.Delete(recordFile);
                     recordingStatus="";recordingError=false;
-                    Notice(record.Checked?"OBS  /  1440p60 AV1, game audio only  /  "+ObsStudio.Folder:"Solo recording off.",false);
+                    Notice(record.Checked?"OBS  /  "+options.Summary(options.Encoder):"Solo recording off.",false);
                 }
                 catch(Exception ex)
                 {
@@ -260,7 +269,17 @@ namespace SummoningKey
                 }
             };
             Controls.Add(record);
-            tips.SetToolTip(record,"OBS Studio: 1440p60 AV1, game audio only. Pause skips menus. Restart creates a new file. Map folders opens recordings.");
+            tips.SetToolTip(record,"Enable OBS Studio recording for Play solo. Use Recording to choose your settings.");
+            recording=Add("Recording",delegate{
+                using(var dialog=new RecordingDialog(library.Data,options,scale))
+                {
+                    if(dialog.ShowDialog(this)!=DialogResult.OK) return;
+                    options=dialog.Saved;
+                    recordingStatus="";recordingError=false;
+                    Notice("Recording settings saved  /  "+options.Summary(options.Encoder),false);
+                }
+            });
+            tips.SetToolTip(recording,"Choose an encoder, video quality, audio, folder and pause behavior, or save a test clip.");
             discord=Add("Discord",delegate{DiscordSetup();});
             tips.SetToolTip(discord,"Configure Discord Rich Presence");
             settings=Add("Game folder",delegate{ChooseGame();});
@@ -492,11 +511,13 @@ namespace SummoningKey
         {
             if (WindowState==FormWindowState.Minimized) return;
             int w=W,h=H;
-            browse.Bounds=R(338,19,122,36);
-            record.Bounds=R(474,19,132,36);
-            discord.Bounds=R(w-346,19,94,36);
-            refresh.Bounds=R(w-242,19,92,36);
-            settings.Bounds=R(w-140,19,116,36);
+            bool compact=w<1070;
+            browse.Bounds=compact?R(330,19,108,36):R(338,19,122,36);
+            record.Bounds=compact?R(448,19,106,36):R(474,19,112,36);
+            recording.Bounds=compact?R(558,19,95,36):R(594,19,116,36);
+            discord.Bounds=compact?R(w-299,19,79,36):R(w-346,19,94,36);
+            refresh.Bounds=compact?R(w-212,19,80,36):R(w-242,19,92,36);
+            settings.Bounds=compact?R(w-124,19,110,36):R(w-140,19,116,36);
             Search.SetBounds(S(56),S(148),S(248),Search.PreferredHeight);
             Filters[0].Bounds=R(24,190,66,32);
             Filters[1].Bounds=R(96,190,104,32);
@@ -846,7 +867,7 @@ namespace SummoningKey
             folder.Visible=copy.Visible=m!=null;
             details.Visible=m!=null && m.Community && m.Issue==null;
             details.Enabled=session==null;
-            record.Enabled=session==null;
+            record.Enabled=recording.Enabled=session==null;
             Fov.Visible=m!=null;
             copy.Enabled=m!=null && m.Issue==null;
             if(m!=null)tips.SetToolTip(folder,m.Folder);
@@ -895,8 +916,8 @@ namespace SummoningKey
                 locations.Items.Add(new ToolStripSeparator());
                 locations.Items.Add("Show scan warnings",null,delegate{Problem(String.Join("\n\n",library.Warnings.Take(10)));});
             }
-            if(Directory.Exists(ObsStudio.Folder))
-                locations.Items.Add("OBS recordings",null,delegate{OpenFolder(ObsStudio.Folder);});
+            if(options!=null && Directory.Exists(options.Folder))
+                locations.Items.Add("OBS recordings",null,delegate{OpenFolder(options.Folder);});
             return locations;
         }
         void CopyMap()
@@ -1070,12 +1091,17 @@ namespace SummoningKey
             int keyX=S(84)+TextRenderer.MeasureText(g,"SUMMONING",logo,Size.Empty,TextFormatFlags.NoPadding).Width+S(7);
             Theme.Write(g,"KEY",logo,Theme.Accent,new Rectangle(keyX,S(14),S(60),S(44)));
             Theme.Fill(g,Theme.Line,R(320,23,1,28));
-            if(w>=1310) Theme.Write(g,"World at War  /  Zombies",normal,Theme.Muted,R(616,15,w-1126,43));
+            if(w>=1410) Theme.Write(g,"World at War  /  Zombies",normal,Theme.Muted,R(726,15,w-1236,43));
             bool ok=library.SetupIssue==null;
-            if(w>=1110)
+            if(w>=1220)
             {
                 using(var dot=new SolidBrush(ok?Theme.Good:Theme.Error))g.FillEllipse(dot,R(w-497,34,8,8));
                 Theme.Write(g,ok?"Steam  /  WaW":"Setup required",strong,ok?Theme.Good:Theme.Error,R(w-479,18,126,38));
+            }
+            else if(w>=1150)
+            {
+                using(var dot=new SolidBrush(ok?Theme.Good:Theme.Error))g.FillEllipse(dot,R(w-425,34,8,8));
+                Theme.Write(g,ok?"Steam":"Setup",strong,ok?Theme.Good:Theme.Error,R(w-408,18,58,38));
             }
             Theme.Write(g,"Installed maps",faceTitle,Theme.Light,R(24,89,239,36));
             Theme.Write(g,List.Items.Count.ToString("00"),mono,Theme.Muted,R(286,91,38,34));
@@ -1140,6 +1166,7 @@ namespace SummoningKey
         public static void Main(string[] args)
         {
             if(args.Length==1 && args[0]=="--record-solo"){Environment.ExitCode=SoloRecording.Run();return;}
+            if(args.Length==1 && args[0]=="--test-recording"){Environment.ExitCode=SoloRecording.Run(true);return;}
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             var library=new Library(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
