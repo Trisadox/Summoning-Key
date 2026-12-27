@@ -20,6 +20,25 @@ namespace SummoningKey
         Rectangle Action {get{return new Rectangle(Width-S(54),S(16),S(38),S(36));}}
         Rectangle Pager {get{return new Rectangle(Width-S(148),Height-S(57),S(130),S(38));}}
 
+        internal static Image Preview(byte[] bytes)
+        {
+            try
+            {
+                using(var stream=new MemoryStream(bytes))
+                using(var photo=Image.FromStream(stream,false,true))
+                {
+                    if((long)photo.Width*photo.Height>16000000) throw new InvalidDataException("Oversized preview.");
+                    double fit=Math.Min(1,Math.Min(968.0/photo.Width,520.0/photo.Height));
+                    return new Bitmap(photo,Math.Max(1,(int)(photo.Width*fit)),Math.Max(1,(int)(photo.Height*fit)));
+                }
+            }
+            catch(Exception ex)
+            {
+                if(!(ex is ArgumentException || ex is OutOfMemoryException)) throw;
+                throw new InvalidDataException("Invalid preview image.",ex);
+            }
+        }
+
         internal static Image[] LoadPictures(string directory,string key)
         {
             var list=new List<Image>();
@@ -56,7 +75,7 @@ namespace SummoningKey
 
         internal void ShowMap(Entry selected,Image[] images,int index=0)
         {
-            if(map==selected && images==pictures && map!=null) return;
+            if(map==selected && images==pictures && map!=null){UpdateCaption();return;}
             map=selected;
             pictures=images;
             Visible=map!=null;
@@ -67,7 +86,7 @@ namespace SummoningKey
 
         void UpdateCaption()
         {
-            AccessibleName=map.Title+" image "+(Index+1)+" of "+Count;
+            AccessibleName=map.Title+" image "+(Index+1)+" of "+Count+"  /  "+map.SourceLabel;
             AccessibleDescription="Left and right arrows change images. Enter opens the gallery. Escape closes it.";
             Invalidate();
         }
@@ -146,7 +165,7 @@ namespace SummoningKey
                 using(var wash=new LinearGradientBrush(new Point(0,fade.Top-1),new Point(0,Height+1),
                     Color.FromArgb(0,8,10,13),Color.FromArgb(228,8,10,13)))
                     g.FillRectangle(wash,fade);
-                string label=map.Topic!=null?"UGX  /  "+map.Topic.Author.ToUpperInvariant():map.Stock?"ORIGINAL MAP":"CUSTOM MAP";
+                string label=map.Badge;
                 int size=Math.Min(Width-S(92),TextRenderer.MeasureText(label,caption).Width+S(17));
                 Theme.Fill(g,glass,new Rectangle(S(19),S(19),size,S(26)));
                 Theme.Write(g,label,caption,Theme.Accent,new Rectangle(S(29),S(19),size-S(12),S(26)));

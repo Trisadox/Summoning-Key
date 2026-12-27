@@ -1,6 +1,10 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.IO.Pipes;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Linq;
 using System.Drawing;
 using System.Windows.Forms;
@@ -21,6 +25,81 @@ namespace SummoningKey
         {
             Directory.CreateDirectory(directory);
             File.WriteAllText(Path.Combine(directory,name),body);
+        }
+        static Dictionary<string,object> Receive(BinaryReader input,int opcode)
+        {
+            Verify(input.ReadInt32()==opcode,"Unexpected Discord opcode");
+            int count=input.ReadInt32();
+            Verify(count>0 && count<=65536,"Invalid Discord frame size");
+            return new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(input.ReadBytes(count)));
+        }
+        static void Reply(BinaryWriter output,int opcode,object message)
+        {
+            var bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(message));
+            output.Write(opcode);output.Write(bytes.Length);output.Write(bytes);output.Flush();
+        }
+        static void DiscordChecks()
+        {
+            Verify(!DiscordPresence.ValidId("not-a-token") && !DiscordPresence.ValidId("99999999999999999999"),"Reject non-IDs");
+            const long started=1700000000;
+            var map=new Entry{Title=new string('a',124)+"\U0001F30Dmore",Mod="Custom",Cover=@"local-C:\Private\Map.iwd|image"};
+            var longName=DiscordPresence.Describe(map,PlayMode.Solo,false,started);
+            Verify(Encoding.UTF8.GetByteCount(longName.details)<=128 && !longName.details.Contains("\ufffd"),"UTF-8 title clipping");
+            Verify(DiscordPresence.Describe(map,PlayMode.HostLan,true,started).state=="Launching via Steam" &&
+                DiscordPresence.Describe(map,PlayMode.Menu,false,started).state=="In the game menu","Launch states");
+            var json=new JavaScriptSerializer();
+            map.Title="Arena";
+            map.Topic=new Release("https://example.org/untrusted/","Not a map","Unknown");
+            var local=DiscordPresence.Describe(map,PlayMode.HostLan,false,started,"file:///Private/game.png");
+            Verify(local.buttons.Length==1 && !json.Serialize(local).Contains("Private") &&
+                local.Image.EndsWith("SummoningKey.png") && local.state.Contains("Hosting"),"Untrusted links and private covers");
+            var original=DiscordPresence.Describe(new Entry{Title="Der Riese",Cover="factory"},PlayMode.Solo,false,started);
+            Verify(json.Serialize(original.assets).Contains("factory.jpg") && original.state.Contains("solo"),"Original map artwork");
+            map.Topic=new Release("https://www.ugx-mods.com/forum/map-releases/29/arena/300/","Arena","Example");
+            const string picture="https://i.imgur.com/example.jpg";
+
+            string prefix="summoning-check-"+Guid.NewGuid().ToString("N")+"-";
+            const string fixture="123456789012345678";
+            using(var server=new NamedPipeServerStream(prefix+"0",PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous))
+            using(var input=new BinaryReader(server,Encoding.UTF8,true))
+            using(var output=new BinaryWriter(server,Encoding.UTF8,true))
+            {
+                var connected=server.WaitForConnectionAsync();
+                using(var client=new DiscordPresence(fixture,DiscordPresence.Describe(null,null,false,started),prefix))
+                {
+                    Verify(connected.Wait(4000),"No Discord IPC connection");
+                    var exchange=Task.Run(delegate{
+                        var hello=Receive(input,0);
+                        Verify((int)hello["v"]==1 && (string)hello["client_id"]==fixture,"Discord handshake");
+                        Reply(output,1,new {evt="READY"});
+                        var first=Receive(input,1);
+                        var args=(Dictionary<string,object>)first["args"];
+                        Verify((string)first["cmd"]=="SET_ACTIVITY" && (int)args["pid"]>0 &&
+                            (string)((Dictionary<string,object>)args["activity"])["state"]=="Browsing maps","Initial presence");
+                        Reply(output,1,new {cmd="SET_ACTIVITY",nonce=first["nonce"]});
+                        Verify(SpinWait.SpinUntil(()=>client.Connected,1500),"Discord acknowledgement");
+                        Reply(output,3,new {ping=123});
+                        Verify((int)Receive(input,4)["ping"]==123,"Discord ping");
+                        client.Update(DiscordPresence.Describe(map,null,false,started));
+                        map.Title="Verr\u00fcckt \"Night\"";
+                        client.Update(DiscordPresence.Describe(map,null,false,started,picture));
+                        var next=Receive(input,1);
+                        var activity=(Dictionary<string,object>)((Dictionary<string,object>)next["args"])["activity"];
+                        Verify((string)activity["details"]=="Verr\u00fcckt \"Night\"" &&
+                            (string)activity["state"]=="UGX Mods \u00b7 Map selected" && (int)activity["type"]==0,"Selected Discord map");
+                        var images=(Dictionary<string,object>)activity["assets"];
+                        var buttons=(System.Collections.IList)activity["buttons"];
+                        Verify((string)images["large_image"]==picture && ((string)images["small_image"]).EndsWith("SummoningKey.png") &&
+                            ((string)images["large_text"]).Contains("Example"),"Public screenshot, app badge and author credit");
+                        Verify(buttons.Count==2 && (string)((Dictionary<string,object>)buttons[0])["url"]==map.Topic.Url &&
+                            Convert.ToInt64(((Dictionary<string,object>)activity["timestamps"])["start"])==started,"UGX button and elapsed timer");
+                        Reply(output,1,new {cmd="SET_ACTIVITY",nonce=next["nonce"]});
+                    });
+                    Verify(exchange.Wait(8500),"Timed out waiting for map presence");
+                }
+                var clear=Task.Run(()=>Receive(input,1));
+                Verify(clear.Wait(1500) && ((Dictionary<string,object>)clear.Result["args"])["activity"]==null,"Clear Discord on exit");
+            }
         }
         static void CoopChecks(string root)
         {
@@ -105,13 +184,305 @@ namespace SummoningKey
                     body.Contains("\\worldModel\\weapon_"+(world??model)+"\\"),"Wrong model: "+gun);
             }
         }
+        static void DownloadChecks(string root)
+        {
+            var item=new Listing(Listing.Ugx,"Example","https://www.ugx-mods.com/forum/map-releases/29/example/123/","Author");
+            string tag="<a class=\"forum-download\" href=\"http://www.mediafire.com/file/abcdef/map.zip\">File</a>";
+            string html="<div id=\"msg_12\" class=\"post post-type-post\">"+tag+
+                tag.Replace("map.zip","textures.iwd")+tag.Replace("mediafire.com","mediafire.com.example.org")+
+                "<div class=\"ugx-reactions-wrapper\">"+tag.Replace("map.zip","other.exe");
+            Verify(MapDownload.Parse(item,html).Single().ToString().Contains("map.zip"),"Included unrelated dependency or forum reply");
+            var zm=new Listing(Listing.Zm,"Map","https://zombiemodding.com/index.php?action=downloads;sa=view;down=42","");
+            string primary="<a href=\"https://zombiemodding.com/index.php?action=downloads;sa=downfile;id=42\">Primary</a>";
+            string mirror=primary.Replace("?action=","?extra=1&amp;action=").Replace("id=42","id=42;mirror=1");
+            Verify(MapDownload.Parse(zm,primary+mirror+primary.Replace("42","43")).Count()==2,"Wrong ZombieModding download ID");
+            bool refused=false;
+            try {MapDownload.MediaButton("<a id=\"downloadButton\" href=\"https://example.org/other.exe\">");}
+            catch(IOException){refused=true;}
+            Verify(refused,"Unapproved host accepted");
+            var repo=new Listing(Listing.Repo,"Alcatraz","https://callofdutyrepo.com/2017/06/05/alcatraz-by-whippytrout/","");
+            string landing="https://www.mediafire.com/file/abc123/Alcatraz.exe/file";
+            var media=MapDownload.Parse(repo,"<a href=\""+landing+"\">Download</a><a href=\"https://www.mediafire.com/file/def456/unrelated.exe\">Ad</a>").Single();
+            Verify(media.BrowserPage.AbsoluteUri==landing && media.ExpectedName=="Alcatraz.exe" &&
+                media.MatchesOrigin(new Uri("https://download12.mediafire.com/path/abc123/Alcatraz.exe")) &&
+                !media.MatchesOrigin(new Uri("https://download12.mediafire.com/path/other/Alcatraz.exe")) &&
+                !media.MatchesOrigin(new Uri("https://download12.mediafire.com.example.org/path/abc123/Alcatraz.exe")),
+                "Browser handoff must match the selected MediaFire file, not just its filename");
+            var updated=MapDownload.Parse(repo,"<a\n class=\"codr-dl-btn\"\n href=\"https://www.mediafire.com/file_premium/abc123/Alcatraz_v2.exe/file\">Download</a>"+
+                "<a class=\"codr-mirror-link\" href=\"https://drive.google.com/open?id=12345678901\">Mirror</a>").ToArray();
+            Verify(updated.Length==2 && updated[0].ExpectedName=="Alcatraz_v2.exe" &&
+                updated[0].MatchesOrigin(new Uri("https://download12.mediafire.com/path/abc123/Alcatraz_v2.exe")),
+                "New COD Repo download button or mirror not recognized");
+            Verify(!MapDownload.Parse(item,html.Replace("map.zip","T4M_r42.1_Release.rar")).Any(),"T4M dependency was offered as a map");
+            Verify(MapDownload.MediaButton("<a id = 'downloadButton' href='//download21.mediafire.com/path/abc/file.zip'>").Scheme=="https",
+                "MediaFire button markup variation not recognized");
+
+            var dir=Directory.CreateDirectory(Path.Combine(root,"download"));
+            var path=Path.Combine(dir.FullName,"map.zip");
+            byte[] data;
+            using(var stream=new MemoryStream())
+            {
+                using(var archive=new ZipArchive(stream,ZipArchiveMode.Create,true))
+                using(var writer=new StreamWriter(archive.CreateEntry("fixture.txt").Open())) writer.Write("example");
+                data=stream.ToArray();
+            }
+            long finished=0;
+            using(var input=new MemoryStream(data)) MapDownload.Save(input,data.Length,path,CancellationToken.None,n=>finished=n);
+            Verify(finished==data.Length && File.ReadAllBytes(path).SequenceEqual(data),"Saved archive differs from transfer");
+            using(var stop=new CancellationTokenSource())
+            {
+                bool cancelled=false;
+                try {MapDownload.Save(new MemoryStream(data),data.Length,path+"2.zip",stop.Token,n=>stop.Cancel());}
+                catch(OperationCanceledException){cancelled=true;}
+                Verify(cancelled && dir.GetFiles().Length==1,"Cancellation left a file");
+            }
+            foreach(var content in new[]{data,Encoding.ASCII.GetBytes("<html>Sign in</html>")})
+            {
+                refused=false;
+                try {MapDownload.Save(new MemoryStream(content),content.Length+5,path+"3.zip",CancellationToken.None,n=>{});}
+                catch(InvalidDataException){refused=true;}
+                Verify(refused && dir.GetFiles().Length==1,"Incomplete or non-package download saved");
+            }
+            refused=false;
+            try {MapDownload.Save(new MemoryStream(data),data.Length,path,CancellationToken.None,n=>{});}
+            catch(IOException){refused=true;}
+            Verify(refused && dir.GetFiles().Length==1 && File.ReadAllBytes(path).SequenceEqual(data),"Replaced an existing file");
+            Console.WriteLine("Download link selection, archive transfer, cancellation and cleanup passed.");
+        }
+        static void ArtworkChecks(List<Listing> rows)
+        {
+            var art=new PublicArtwork(rows);
+            var topic=rows.Single(l=>l.Source==Listing.Ugx && l.Url.EndsWith("/2973/"));
+            var cheese=new Entry{Title=topic.Title,Mod="Cheese Cube Unlimited v1.0",Id="nazi_zombie_ccube_u",
+                Cover=@"local-C:\Maps\map.iwd",Topic=new Release(topic.Url,topic.Title,topic.Info)};
+            var unlimited=rows.Single(l=>l.Source==Listing.Repo && l.Title=="Cheese Cube Unlimited");
+            var classic=new Entry{Title="Cheese Cube",Mod="nazi_zombie_cheese",Cover="custom"};
+            var chosen=DiscordPresence.Describe(cheese,null,false,42,art.Resolve(cheese,null));
+            var playing=DiscordPresence.Describe(cheese,PlayMode.Solo,false,43,art.Resolve(cheese,"https://i.imgur.com/old.jpg"));
+            Verify(chosen.Image==unlimited.Image && playing.Image==chosen.Image &&
+                art.Resolve(classic,null)==rows.Single(l=>l.Source==Listing.Repo && l.Title=="Cheese Cube").Image &&
+                art.Resolve(classic,null)!=chosen.Image,"Separate Cheese Cube editions and keep the map image during launch");
+            var remaster=new Entry{Title="Minecraft Village Remastered",Mod="minecraft_village"};
+            Verify(art.Resolve(remaster,null)==rows.Single(l=>l.Source==Listing.Repo && l.Title==remaster.Title).Image,
+                "Base folder overrode the remastered title");
+            var stock=new Entry{Title="Verr\u00fcckt",Id="nazi_zombie_asylum",Cover="asylum"};
+            Verify(art.Resolve(stock,null)==rows.Single(l=>l.Url.EndsWith("/waw/high-round/verruckt")).Image,"Wrong original map artwork");
+            var first=new Listing(Listing.Repo,"Winter v1","https://callofdutyrepo.com/2015/01/10/winter/","",
+                "https://callofdutyrepo.com/wp-content/uploads/2015/winter.jpg");
+            var second=new Listing(Listing.Repo,"Winter v2","https://callofdutyrepo.com/2018/03/02/winter/","",
+                "https://callofdutyrepo.com/wp-content/uploads/2018/winter.jpg");
+            var versions=new PublicArtwork(new[]{first,second});
+            var map=new Entry{Title="Winter",Mod="winter"};
+            Verify(versions.Resolve(map,null)==null,"Ambiguous versions must not borrow artwork");
+            map.InstalledFrom=second.Url;
+            Verify(versions.Resolve(map,null)==second.Image,"Exact installer receipt should disambiguate the public image");
+            cheese.MatchChoice=cheese.Topic.Key;
+            const string custom="https://i.imgur.com/override.jpg";
+            Verify(art.Resolve(cheese,custom)==custom,"Manual UGX selection ignored");
+        }
+        static void EarlierNameChecks(Library lib)
+        {
+            string root=Path.Combine(lib.Local,"upgrade");
+            var old=new Library(root,lib.Steam);
+            old.Scan();
+            string data=Path.Combine(root,EarlierName.Data), helper=Path.Combine(old.LocalMods,EarlierName.Camera);
+            string logs=Path.Combine(old.Game,"mods",EarlierName.Camera);
+            string progress=Path.Combine(old.Home,"players","profiles","$$$","mods");
+            FileAt(data,"fov.txt","97");
+            FileAt(data,"discord-app-id.txt","123456789012345678");
+            FileAt(Path.Combine(data,"Gallery"),"saved.txt","cover");
+            EarlierName.MoveSettings(old);
+            Verify(!Directory.Exists(data) && FieldOfView.Read(old.FovPath)==97 &&
+                File.ReadAllText(Path.Combine(old.GalleryPath,"saved.txt"))=="cover" &&
+                File.Exists(Path.Combine(old.Data,"discord-app-id.txt")),"Earlier settings were not moved");
+            FileAt(data,"fov.txt","70");
+            FileAt(Path.Combine(data,"Gallery"),"second.txt","cover");
+            EarlierName.MoveSettings(old);
+            Verify(FieldOfView.Read(old.FovPath)==97 && File.ReadAllText(Path.Combine(data,"fov.txt"))=="70" &&
+                File.Exists(Path.Combine(old.GalleryPath,"second.txt")),"Upgrade replaced a current setting or lost an earlier one");
+
+            Directory.CreateDirectory(helper);
+            File.WriteAllBytes(Path.Combine(helper,"camera_weapons.iwd"),FieldOfView.Resource("nazi_zombie_sumpf.iwd"));
+            FileAt(logs,"console.log","log");
+            FileAt(Path.Combine(progress,EarlierName.Camera),"mpdata","rank");
+            EarlierName.RemoveCamera(old);
+            Verify(!Directory.Exists(helper) && !Directory.Exists(logs),"Earlier camera helper was not removed");
+            Verify(!Directory.Exists(Path.Combine(progress,FieldOfView.Mod)) &&
+                File.ReadAllText(Path.Combine(progress,EarlierName.Camera,"mpdata"))=="rank","Player stats were moved to a folder name WaW rejects");
+            FileAt(helper,"mod.ff","custom camera");
+            FileAt(helper,"console.log","log");
+            EarlierName.RemoveCamera(old);
+            Verify(File.ReadAllText(Path.Combine(helper,"mod.ff"))=="custom camera" && File.Exists(Path.Combine(helper,"console.log")),
+                "Upgrade removed a camera mod that is not ours");
+        }
+        static void BrowseChecks(Library lib)
+        {
+            int posts;
+            const string snow="https://callofdutyrepo.com/2022/02/20/snow/";
+            const string image="https://callofdutyrepo.com/wp-content/uploads/2022/snow.jpg";
+            var repo=MapIndex.RepoPage("[{\"link\":\""+snow+"\",\"title\":{\"rendered\":\"Ice &amp; Snow\"},"+
+                "\"content\":{\"rendered\":\"<img src=\\\""+image+"\\\">\"}},{\"link\":\"https://example.org/\",\"title\":{\"rendered\":\"Wrong host\"}}]",out posts).Single();
+            Verify(repo.Title=="Ice & Snow" && repo.Image.EndsWith("snow.jpg") && MapIndex.Read(repo.Row).Single().Url==repo.Url,
+                "CoD Repo title, thumbnail or cache round-trip failed");
+            var card=MapIndex.RepoDirectory("<article class=\"codr-map-card\"><img data-src=\""+image+"\">"+
+                "<h2 class=\"codr-map-title\">\n<a href=\""+snow+"\">Ice &amp; Snow</a></h2></article>").Single();
+            Verify(posts==2 && card.Row==repo.Row && card.Date=="2022-02-20","Directory fallback disagrees with the feed");
+            var merged=MapIndex.Merge(new[]{repo},new[]{new Listing(Listing.Repo,"Old title",snow,"2022-02-20 / 32 views")}).Single();
+            Verify(merged.Title==repo.Title && merged.Info.EndsWith("32 views") && merged.Image==image,"Feed discarded saved views or new artwork");
+            string board="https://zwr.gg/leaderboards/waw-bo1-customs/new-category";
+            var category=MapIndex.RecordBoards("<a href=\""+board+"\"><span>New leaderboard</span></a>"+
+                "<a href=\"https://zwr.gg/leaderboards/bo3/other\">Other</a>").Single();
+            var record=MapIndex.ZwrPage("<a  href=\""+board+"/snow\"><img class=\"card\" src=\"https://zwr.gg/uploads/1/snow.png\">"+
+                "<span>Ice &amp; Snow</span></a>",category.Key,category.Value).Single();
+            Verify(record.Title==repo.Title && record.Info=="New leaderboard" && MapIndex.Valid(record),"New WaW record category or card missing");
+            var cache=Path.Combine(lib.GalleryPath,Listing.Repo+".tsv");
+            MapIndex.Save(cache,new[]{repo.Row},false,CancellationToken.None);
+            Verify(MapIndex.Stale(lib,Listing.Repo) && MapIndex.Load(lib).Any(l=>l.Url==snow),"Partial refresh must be available and retryable");
+            MapIndex.Save(cache,new[]{merged.Row},true,CancellationToken.None);
+            Verify(!MapIndex.Stale(lib,Listing.Repo),"Successful refresh did not start the cooldown");
+            File.Delete(cache);
+            string missing=";sa=view;down=1\" class=\"title\">Test &amp; Trial</a><div class=\"context\">By <span>On 3rd</span>";
+            string creator=";sa=view;down=2\" class=\"title\">Winter</a><div class=\"context\">By <a href=\"/author\">Snow</a>";
+            var entries=MapIndex.ZmPage(missing+creator).ToArray();
+            Verify(entries.Length==2 && entries[0].Title=="Test & Trial" && entries[0].Info=="" &&
+                entries[1].Info=="Snow","Missing author swallowed another ZombieModding release");
+            Verify(!MapIndex.Read(entries[0].Row.Replace("zombiemodding.com","example.org")).Any(),"External cached link accepted");
+            var recent=MapIndex.ZmPage(creator+" <span>On 3rd Dec 26</span>").Single();
+            Verify(MapIndex.Read(recent.Row).Single().Date=="2026-12-03","ZombieModding upload date lost");
+            var dates=MapResult.Build(new[]{recent,repo,new Listing(Listing.Repo,"Sun","https://callofdutyrepo.com/2025/03/06/sun/",""),
+                new Listing(Listing.Ugx,"Ice & Snow",
+                "https://www.ugx-mods.com/forum/map-releases/29/ice/123/","Snow","","2026-12-04")},lib.Maps);
+            Verify(MapResult.Filter(dates,"",null,false,0).First().Title==repo.Title &&
+                MapResult.Filter(dates,"",Listing.Repo,false,0).First().Title=="Sun" &&
+                MapResult.Filter(dates,"",null,false,10).First().Title=="Sun","Release dates crossed source filters");
+            var all=MapIndex.Load(lib);
+            ArtworkChecks(all);
+            var maps=MapResult.Build(all,lib.Maps);
+            var ranks=MapResult.Build(new[]{
+                new Listing(Listing.Repo,"Ice","https://callofdutyrepo.com/2023/05/01/ice/","2023-05-01 / 10,100 views"),
+                new Listing(Listing.Repo,"Spring","https://callofdutyrepo.com/2019/03/02/spring/","2019-03-02 / 99 views"),
+                entries[1]},lib.Maps);
+            Verify(MapResult.Filter(ranks,"",null,false,3).Select(m=>m.Views).SequenceEqual(new long[]{10100,99,-1}) &&
+                MapResult.Filter(ranks,"",null,false,4).Select(m=>m.Views).SequenceEqual(new long[]{99,10100,-1}),"Numeric popularity sort and missing data");
+            Verify(MapResult.Filter(ranks,"",null,false,5).Select(m=>m.Title).SequenceEqual(new[]{"Spring","Ice","Winter"}) &&
+                MapResult.Filter(ranks,"",null,false,7).First().Author=="Snow","Oldest or creator sort");
+            Verify(MapResult.Filter(maps,"",null,false,8).First().Installed!=null &&
+                MapResult.Filter(maps,"",null,false,9).First().Records==maps.Max(m=>m.Records),"Installed and world record sorting");
+            var hogwarts=MapResult.Filter(maps,"Gamefreak2ful Hogwarts",Listing.Repo,false,0).Single();
+            Verify(hogwarts.Installed!=null && hogwarts.Links.Any(x=>x.Source==Listing.Zm) &&
+                hogwarts.Links.Any(x=>x.Source==Listing.Ugx),"Cross-source release or installed marker lost");
+            Verify(!MapResult.Filter(maps,"Hogwarts",null,true,1).Contains(hogwarts),"Hide installed maps failed");
+            Verify(MapResult.Filter(maps,"Verruckt",Listing.Zwr,false,1).Any(x=>x.Installed!=null),"Original record did not match accent");
+            var mixed=new Listing(Listing.Zwr,"Other game","https://zwr.gg/leaderboards/waw-bo1-customs/first-room/other","First room");
+            Verify(!MapResult.Build(new[]{mixed},lib.Maps).Any(),"Mixed-game record without a WaW release");
+            Console.WriteLine("Map browser: "+maps.Count+" grouped titles, "+String.Join(", ",
+                Listing.Sources.Select(s=>s+": "+maps.Count(x=>x.Links.Any(l=>l.Source==s)))));
+            using(var browser=new MapBrowser(lib,1))
+            {
+                var search=browser.Controls.OfType<TextBox>().Single();
+                var results=browser.Controls.OfType<ListBox>().Single(x=>x.AccessibleName=="Map results");
+                search.Text="hogwarts gamefreak2ful";
+                Verify(results.Items.Count==1 && ((MapResult)results.SelectedItem).Installed!=null,"Browser search result mismatch");
+                browser.Controls.OfType<CheckBox>().Single().Checked=true;
+                Verify(results.Items.Count==0 && !browser.Controls.OfType<ActionButton>().Any(b=>b.Enabled && (b.Text=="Download" || b.Text=="Release page")),
+                    "Stale link after empty search");
+            }
+        }
+        static void RefreshOnline(MapBrowser browser,Library lib)
+        {
+            var clock=Stopwatch.StartNew();
+            while(clock.ElapsedMilliseconds<120000)
+            {
+                Application.DoEvents();
+                if(browser.Controls.OfType<ActionButton>().Any(b=>b.Text=="Update listings") &&
+                    Listing.Sources.All(s=>!MapIndex.Stale(lib,s))) break;
+                Thread.Sleep(30);
+            }
+            foreach(string site in Listing.Sources)
+            {
+                Verify(!MapIndex.Stale(lib,site),"Incomplete refresh: "+site);
+                Console.WriteLine("Updated "+site);
+            }
+            var results=browser.Controls.OfType<ListBox>().Single(x=>x.AccessibleName=="Map results");
+            var first=(MapResult)results.Items[0];
+            Console.WriteLine("Newest release: "+first.Title+" "+first.Date(null));
+            browser.Controls.OfType<ActionButton>().Single(b=>b.Text==Listing.Repo).PerformClick();
+            browser.Controls.OfType<ComboBox>().Single().SelectedItem="Newest on COD Repo";
+            var newest=(MapResult)results.Items[0];
+            Verify(results.TopIndex==0 && newest.Date(Listing.Repo)==MapIndex.Load(lib).Where(x=>x.Source==Listing.Repo).Max(x=>x.Date),
+                "Newest COD Repo release not visible at the top");
+            Console.WriteLine("Newest on COD Repo: "+newest.Title+" "+newest.Date(Listing.Repo));
+            browser.Controls.OfType<ActionButton>().Single(b=>b.Text=="All sources").PerformClick();
+        }
+        static void BrowseOnline(string root,bool refreshOnly)
+        {
+            var lib=new Library(root);
+            using(var browser=new MapBrowser(lib,1))
+            {
+                browser.Opacity=0;
+                browser.ShowInTaskbar=false;
+                browser.Show();
+                RefreshOnline(browser,lib);
+                if(refreshOnly){browser.Close();return;}
+                var search=browser.Controls.OfType<TextBox>().Single();
+                var preview=browser.Controls.OfType<PictureBox>().Single();
+                var links=browser.Controls.OfType<ListBox>().Single(x=>x.AccessibleName=="Map releases and records");
+                var buttons=browser.Controls.OfType<ActionButton>().ToArray();
+                search.Text="Hogwarts";
+                buttons.Single(b=>b.Text==Listing.Ugx).PerformClick();
+                Verify(((Listing)links.SelectedItem).Source==Listing.Ugx,"Wrong release selected");
+                var download=buttons.Single(b=>b.Text=="Download");
+                Verify(download.Enabled,"Missing download action");
+                var alcatraz=MapIndex.Load(lib).Single(x=>x.Source==Listing.Repo && x.Title=="Alcatraz");
+                var mirrors=MapDownload.Find(alcatraz,CancellationToken.None);
+                Verify(mirrors.Length>0 && mirrors[0].IsMediaFire && mirrors[0].ExpectedName=="Alcatraz.exe","MediaFire mirror was missed");
+                using(var file=mirrors[0].OpenPreferred(mirrors.Skip(1),CancellationToken.None))
+                {
+                    if(file!=null) Verify(MapDownload.FileName(file).EndsWith(".exe",StringComparison.OrdinalIgnoreCase),"Unexpected Alcatraz file");
+                    Console.WriteLine(file==null?"Alcatraz: browser handoff available.":"Alcatraz: direct mirror available.");
+                }
+                var options=MapDownload.Find((Listing)links.SelectedItem,CancellationToken.None);
+                using(var response=options.First(o=>o.ToString().StartsWith("MediaFire")).Open(CancellationToken.None))
+                using(var reader=new BinaryReader(response.GetResponseStream()))
+                {
+                    var header=reader.ReadBytes(8);
+                    Verify(response.ContentLength>1000000 && header.Length==8 &&
+                        MapDownload.Matches(Path.GetExtension(MapDownload.FileName(response)),header,header.Length),"No valid public map package");
+                    Console.WriteLine("Live UGX mirror: "+MapDownload.FileName(response)+" / "+response.ContentLength+" bytes, header only.");
+                }
+                search.Text="Leviathan";
+                buttons.Single(b=>b.Text==Listing.Zwr).PerformClick();
+                Verify(((Listing)links.SelectedItem).Source==Listing.Zwr && !download.Enabled && buttons.Any(b=>b.Text=="View leaderboard" && b.Enabled),
+                    "Wrong records link");
+                buttons.Single(b=>b.Text=="All sources").PerformClick();
+                search.Text="Hogwarts";
+                var clock=Stopwatch.StartNew();
+                while(preview.Image==null && clock.ElapsedMilliseconds<16000){Application.DoEvents();Thread.Sleep(30);}
+                Verify(preview.Image!=null && preview.Image.Width>200,"No live thumbnail");
+                using(var frame=new Bitmap(browser.Width,browser.Height))
+                {
+                    browser.DrawToBitmap(frame,new Rectangle(Point.Empty,frame.Size));
+                    frame.Save("BrowsePreview.png");
+                }
+                search.Clear();
+                buttons.Single(b=>b.Text==Listing.Zwr).PerformClick();
+                var update=buttons.Single(b=>b.Text=="Update listings");
+                update.PerformClick();
+                clock.Restart();
+                while(update.Text=="Stop update" && clock.ElapsedMilliseconds<45000){Application.DoEvents();Thread.Sleep(30);}
+                Verify(File.Exists(Path.Combine(lib.GalleryPath,Listing.Zwr+".tsv")) && update.Text=="Update listings","No live leaderboard refresh");
+                Console.WriteLine("Live preview, catalog update and source switching passed.");
+                browser.Close();
+            }
+        }
         static void CatalogChecks(string root)
         {
             var catalog=new UgxCatalog(Path.Combine(root,"Catalog"));
             string url="https://www.ugx-mods.com/forum/map-releases/29/blue-wood/999991/";
             string board="<h3 class=\"subject-topic-link\"><a href=\""+url+"\">Blue Wood V1.2</a></h3>"+
                 "<span class=\"sub_info\">by <a href=\"/author\">A &amp; B</a></span>";
-            catalog.ReadIndex(UgxCatalog.ParseBoard(board));
+            catalog.ReadIndex(UgxCatalog.ParseBoard(board.Replace("</a></span>", "</a>, <span class=\"creator-post-time\"><span title=\"December 04, 2026, 02:09:30 pm\"></span></span>")));
+            Verify(catalog.All.Single(t=>t.Url==url).Date=="2026-12-04","UGX original post date not captured");
             var map=new Entry {OriginalTitle="Blue Wood",Id="nazi_zombie_blue_wood",Mod="Blue Wood 1.2"};
             catalog.Apply(map);
             Verify(map.Topic!=null && map.Topic.Url==url && map.Topic.Author=="A & B","New UGX index entry not matched");
@@ -146,6 +517,47 @@ namespace SummoningKey
             Verify(ModFov.Detect("onPlayerSpawned()\n{\n/* \"cg_fov\", \"40\" */ self SetClientDvars(\"cg_fov\", \"82\");\n}")==82,
                 "Commented spectator FOV interfered with spawn angle");
             Console.WriteLine("UGX release matching, artwork and base FOV checks passed.");
+        }
+        static void SourceChecks(string root)
+        {
+            var lib=new Library(Path.Combine(root,"Sources"));
+            var rows=MapIndex.Load(lib);
+            var school=rows.Single(l=>l.Source==Listing.Repo && l.Title=="Abandoned School");
+            var folder=Path.Combine(lib.LocalMods,"Abandoned School");
+            FileAt(folder,"mod.ff");FileAt(folder,"nazi_zombie_school.ff");
+            FileAt(folder,"mod.arena","{ map \"nazi_zombie_school\" longname \"nazi_zombie_school\" gametype \"zom\" }");
+            FileAt(folder,MapInstaller.Receipt,school.Url);
+            Directory.CreateDirectory(lib.GalleryPath);
+            using(var image=new Bitmap(80,40))
+                image.Save(Path.Combine(lib.GalleryPath,school.ArtKey+"-0.jpg"),System.Drawing.Imaging.ImageFormat.Jpeg);
+            using(var window=new Manager(lib))
+            {
+                window.Search.Text="Abandoned School";
+                var map=(Entry)window.List.SelectedItem;
+                Verify(map.Title==school.Title && map.SourceLabel==Listing.Repo && map.SourceUrl==school.Url &&
+                    map.Description.Contains(school.Info) && map.Cover==school.ArtKey && map.Id=="nazi_zombie_school" &&
+                    window.Banner.AccessibleName.Contains(Listing.Repo),"Legacy Repo receipt did not control library presentation");
+                var activity=window.CurrentActivity();
+                Verify(activity.details==school.Title && activity.state.Contains(Listing.Repo) && activity.Image==school.Image &&
+                    new JavaScriptSerializer().Serialize(activity.buttons).Contains(school.Url),"Repo activity must use the same source as the library");
+                lib.Catalog.Save(map,"local",76);
+                lib.Scan();
+                map=lib.Maps.Single(m=>m.Mod=="Abandoned School");
+                Verify(map.SourceUrl==null && map.SpawnFov==76,"Local-only preference or base FOV ignored");
+            }
+            var zm=new Listing(Listing.Zm,"School Edition","https://zombiemodding.com/index.php?action=downloads;sa=view;down=123","Designer");
+            var recorded=new Entry{Title="School",OriginalTitle="School",Id="school",Mod="school",InstalledFrom=zm.Url,
+                Topic=new Release("https://www.ugx-mods.com/forum/map-releases/29/school/567/","School","Other")};
+            MapIndex.ApplySources(new[]{recorded},new List<Listing>{zm});
+            Verify(recorded.SourceLabel==Listing.Zm && recorded.Title==zm.Title && recorded.Description.Contains("Designer") &&
+                recorded.Topic==null,"An approximate UGX match replaced a recorded source");
+            var external=new Entry{Title="nazi_zombie_school",OriginalTitle="nazi_zombie_school",Id="nazi_zombie_school",Mod="Abandoned School"};
+            MapIndex.ApplySources(new[]{external},new List<Listing>{school});
+            Verify(external.SourceUrl==school.Url,"Unique externally installed folder was missed");
+            var unknown=new Entry{Title="School",Id="unlisted",Mod="Abandoned School",InstalledFrom="file:///untrusted.exe"};
+            MapIndex.ApplySources(new[]{unknown},new List<Listing>{school,new Listing(Listing.Zm,school.Title,zm.Url,zm.Info)});
+            Verify(unknown.SourceUrl==null && unknown.Title=="School","Ambiguous release guessed or untrusted link exposed");
+            Console.WriteLine("Release attribution, offline artwork, external folders and overrides passed.");
         }
         static void InstallChecks(string root)
         {
@@ -187,6 +599,81 @@ namespace SummoningKey
             lib.Scan();
             Verify(!lib.ScanIncomplete && lib.Maps.Single(x=>x.Folder==solo).Issue==null,"Installer retry did not recover");
         }
+        static void PackageChecks(string root)
+        {
+            var lib=new Library(root);
+            var release=new Listing(Listing.Repo,"Northern Lights","https://callofdutyrepo.com/2020/02/01/northern-lights/","");
+            string package=Path.Combine(root,"fixture.zip");
+            using(var zip=ZipFile.Open(package,ZipArchiveMode.Create))
+            {
+                foreach(string leaf in new[]{"mod.ff","nazi_zombie_ice_cave.ff","install.exe","other.dll"})
+                    using(var file=new StreamWriter(zip.CreateEntry("wrapper/Explorer's Ice Cave/"+leaf).Open())) file.Write("fixture");
+            }
+            MapInstaller.Install(root,package,release,CancellationToken.None);
+            lib.Scan();
+            string folder=Path.Combine(lib.LocalMods,"Explorer's Ice Cave");
+            var installed=MapResult.Build(new[]{release},lib.Maps).Single().Installed;
+            Verify(installed!=null && installed.Folder==folder && installed.Issue==null && installed.Title==release.Title &&
+                installed.SourceLabel==Listing.Repo && installed.SourceUrl==release.Url &&
+                !File.Exists(Path.Combine(folder,"install.exe")) && !File.Exists(Path.Combine(folder,"other.dll")),
+                "Package was not associated with the selected release or installed unrelated files");
+            FileAt(folder,"mod.ff","keep this copy");
+            bool refused=false;
+            try {MapInstaller.Install(root,package,release,CancellationToken.None);}
+            catch(IOException){refused=true;}
+            Verify(refused && File.ReadAllText(Path.Combine(folder,"mod.ff"))=="keep this copy","Duplicate map replaced");
+            string bad=Path.Combine(root,"unsafe.zip");
+            using(var zip=ZipFile.Open(bad,ZipArchiveMode.Create))
+            {
+                zip.CreateEntry("../Bad/mod.ff");
+                zip.CreateEntry("../Bad/nazi_zombie_bad.ff");
+            }
+            refused=false;
+            try {MapInstaller.Install(root,bad,release,CancellationToken.None);}
+            catch(InvalidDataException){refused=true;}
+            Verify(refused && !Directory.Exists(Path.Combine(lib.LocalMods,"Bad")),"Accepted invalid archive paths");
+            Console.WriteLine("Automatic ZIP install, association, data-only extraction and duplicate checks passed.");
+        }
+        static void BrowseInstall(Manager form,Library lib)
+        {
+            foreach(string source in Listing.Sources)
+                FileAt(lib.GalleryPath,source==Listing.Ugx?"recent.tsv":source+".tsv","");
+            using(var browser=new MapBrowser(lib,1))
+            using(var poll=new System.Windows.Forms.Timer{Interval=100})
+            {
+                var search=browser.Controls.OfType<TextBox>().Single();
+                var results=browser.Controls.OfType<ListBox>().Single(x=>x.AccessibleName=="Map results");
+                var show=browser.Controls.OfType<ActionButton>().Single(b=>b.Text=="Show installed");
+                search.Text="Cheese Cube Unlimited";
+                browser.Opacity=0;browser.ShowInTaskbar=false;
+                var clock=Stopwatch.StartNew();
+                bool changed=false;
+                browser.Shown+=delegate{
+                    Verify(!show.Enabled,"Fixture map should not start installed");
+                    string dir=Path.Combine(lib.LocalMods,"Cheese Cube Unlimited v1.0");
+                    FileAt(dir,"mod.ff");FileAt(dir,"nazi_zombie_ccube_u.ff");
+                    FileAt(dir,"mod.arena","{ map \"nazi_zombie_ccube_u\" longname \"nazi_zombie_ccube_u\" gametype \"zom\" }");
+                    poll.Start();
+                };
+                poll.Tick+=delegate{
+                    if(show.Enabled)
+                    {
+                        var row=(MapResult)results.SelectedItem;
+                        changed=results.Items.Count==1 && row.Installed.Id=="nazi_zombie_ccube_u" &&
+                            row.Links.Any(x=>x.Source==Listing.Repo) && row.Links.Any(x=>x.Source==Listing.Ugx) &&
+                            row.Links.Any(x=>x.Source==Listing.Zwr);
+                        browser.Controls.OfType<CheckBox>().Single().Checked=true;
+                        changed=changed && results.Items.Count==0;
+                        search.Text="Cheese Cube";
+                        changed=changed && results.Items.Cast<MapResult>().Any(m=>m.Title=="Cheese Cube" && m.Installed==null);
+                    }
+                    if(changed || clock.ElapsedMilliseconds>8000){poll.Stop();browser.Close();}
+                };
+                browser.ShowDialog(form);
+                Verify(changed,"Open browser missed the versioned Cheese Cube install or merged the original edition");
+                Console.WriteLine("Live installed badges, subtitle matching and Hide installed passed.");
+            }
+        }
         static void WatchInstall(string root)
         {
             var lib=new Library(root);
@@ -210,6 +697,7 @@ namespace SummoningKey
                 Verify(selected!=null && selected.Id=="frost_gate" && lib.Maps.Count(m=>!m.Stock)==1,
                     "Installed map was not selected automatically or support zone was listed");
                 Console.WriteLine("Automatic install detected and selected in "+clock.ElapsedMilliseconds+" ms.");
+                BrowseInstall(form,lib);
             }
         }
         static void Fixtures(string root)
@@ -265,6 +753,7 @@ namespace SummoningKey
             lib.Scan();
             Verify(lib.Game==game && lib.SetupIssue==null,"Steam library detection");
             var hogwarts=lib.Maps.Single(x=>x.Folder==hogwartsDir);
+            BrowseChecks(lib);
             Verify(hogwarts.Id=="Hogwarts" && hogwarts.Title=="Hogwarts" && hogwarts.Topic!=null &&
                 hogwarts.Topic.Key=="ugx-11068" && hogwarts.Artwork.Single().Name=="images/ugx_mod_loadscreen_template.iwi",
                 "UGX customization room, versioned release or loading artwork not handled");
@@ -272,6 +761,7 @@ namespace SummoningKey
             Verify(lib.Warnings.Count==3 && lib.Warnings.Any(w=>w.Contains("Nested map")),"Scan diagnostics");
             Entry map=lib.Maps.Single(x=>x.Id=="hallway");
             Verify(map.Title=="The Hall","Arena title");
+            EarlierNameChecks(lib);
             string prefix="-applaunch 10090";
             Verify(FieldOfView.Read(lib.FovPath)==110,"Preferred initial FOV");
             FieldOfView.Save(lib.FovPath,93);
@@ -335,12 +825,32 @@ namespace SummoningKey
             Verify(lib.LogPaths(lib.Maps.First(x=>x.Stock),65).SequenceEqual(new[]{Path.Combine(game,"main","console.log"),
                 Path.Combine(lib.Home,"main","console.log")}),"Original map logs");
             string solo=lib.StartInfo(map,PlayMode.Solo).Arguments;
-            Verify(map.SpawnFov==78 && solo.StartsWith(prefix+" +set fs_game mods/map_pack +set deadair_fov 110 +set cg_fov_user 91.666667 ") && solo.EndsWith(" +map hallway"),"Custom spawn angle not compensated");
-            Verify(lib.StartInfo(map,PlayMode.Solo,null,93).Arguments.Contains(" +set deadair_fov 93 +set cg_fov_user 77.5 "),"Custom map lost selected FOV");
+            Verify(map.SpawnFov==78 && solo.StartsWith(prefix+" +set fs_game mods/map_pack +set sk_fov 110 +set cg_fov_user 91.666667 ") &&
+                !solo.Contains("+map ") && solo.EndsWith(" +vstr sk_solo"),"Community launch must defer the map without losing FOV");
+            Verify(lib.StartInfo(map,PlayMode.Solo,null,93).Arguments.Contains(" +set sk_fov 93 +set cg_fov_user 77.5 "),"Custom map lost selected FOV");
             Verify(!lib.StartInfo(map,PlayMode.Solo,null,65).Arguments.Contains("cg_fovComp"),"Stock framing received a wide-angle correction");
             const string framing="|+set|cg_fov_default|65|+set|cg_fovCompMax|120|+set|cg_gun_fovcomp_x|-5.5|+set|cg_gun_fovcomp_y|0|+set|cg_gun_fovcomp_z|-1.222222|+set|cg_fovComp_fovscale|0|+set|cg_fovComp_enable|1";
+            // One start, one retry from the account screen, and each command clears itself first.
+            Func<string,string> solostart=id=>"|+set|com_startupIntroPlayed|1|+set|sk_state|1|+set|sk_go|set sk_go 0; set sk_state 2; map "+id+
+                "|+set|sk_again|set sk_again 0; set sk_state 3; map "+id+"|+set|sk_solo|wait 180; vstr sk_go|+vstr|sk_solo";
+            string account1=Path.Combine(steam,"userdata","101","config");
+            string account2=Path.Combine(steam,"userdata","202","config");
+            Func<string,string> persona=name=>"\"UserLocalConfigStore\"\n{\n\t\"friends\"\n\t{\n"+
+                "\t\t\"303\"\n\t\t{\n\t\t\t\"PersonaName\" \"Other player\"\n\t\t}\n"+
+                "\t\t\"PersonaName\"\t\t\""+name+"\"\n\t}\n}\n";
+            FileAt(account1,"localconfig.vdf",persona("Frost Runner"));
+            FileAt(account2,"localconfig.vdf",persona("Night Owl"));
+            Verify(SteamPlayer.Read(lib.Steam,0)==null && SteamPlayer.Read(lib.Steam,303)==null,
+                "Signed-out or missing Steam account borrowed another player's identity");
+            string firstPlayer=SteamPlayer.Read(lib.Steam,101);
+            Verify(firstPlayer=="Frost Runner" && SteamPlayer.Read(lib.Steam,202)=="Night Owl","Wrong Steam account or nested friend");
+            FileAt(account1,"localconfig.vdf",persona("Changed Name"));
+            Verify(SteamPlayer.Read(lib.Steam,101)=="Changed Name","Stale Steam display name after a rename");
+            Verify(SteamPlayer.ForGame("A\"; +quit\\\r\nB")=="A quit B" && SteamPlayer.ForGame(" ;+\"")==null &&
+                SteamPlayer.ForGame("01234567890123456789more")=="01234567890123456789" &&
+                Encoding.UTF8.GetByteCount(SteamPlayer.ForGame(new string('\u754c',20)))<=31,"Unsafe or oversized scoreboard name");
             // Have a local test receiver parse the same Windows argument vector without starting a game.
-            var info=lib.StartInfo(map,PlayMode.Solo);
+            var info=lib.StartInfo(map,PlayMode.Solo,steamName:firstPlayer);
             Verify(info.FileName==lib.Steam && !info.UseShellExecute && info.WorkingDirectory==steam,"Steam launch target");
             info.FileName=Application.ExecutablePath;
             info.RedirectStandardOutput=true;
@@ -348,10 +858,10 @@ namespace SummoningKey
             {
                 string received=child.StandardOutput.ReadToEnd().Trim();
                 child.WaitForExit();
-                Verify(child.ExitCode==0 && received=="-applaunch|10090|+set|fs_game|mods/map_pack|+set|deadair_fov|110|+set|cg_fov_user|91.666667"+framing+"|+map|hallway",
+                Verify(child.ExitCode==0 && received=="-applaunch|10090|+set|fs_game|mods/map_pack|+set|name|Frost Runner|+set|sk_fov|110|+set|cg_fov_user|91.666667"+framing+solostart("hallway"),
                     "Windows argument handling: "+received);
             }
-            Verify(lib.StartInfo(map,PlayMode.Menu).Arguments==prefix+" +set fs_game mods/map_pack","Mod menu");
+            Verify(lib.StartInfo(map,PlayMode.Menu).Arguments==prefix+" +set fs_game mods/map_pack","Open menu must not arm the account screen start");
             var kino=lib.Maps.Single(x=>x.Folder==kinoDir);
             Verify(kino.Issue==null && kino.Id=="d" && kino.Title=="Kino: Rezurrection" && kino.Cover=="kino","Kino metadata or cover mismatch");
             string gallery=Path.Combine(Path.GetDirectoryName(lib.Preferences),"Gallery");
@@ -374,19 +884,32 @@ namespace SummoningKey
                 Verify(banner.Count==0,"Empty results retained a gallery");
             }
             string originalCode=Library.MatchCode(kino);
-            string popup=SoloQuit.Prepare(kino,PlayMode.Solo);
-            Verify(File.Exists(popup) && SoloQuit.Prepare(kino,PlayMode.Solo)==popup,"Kino solo menu not installed");
-            SoloQuit.Prepare(kino,PlayMode.HostLan);
+            string popup=SoloQuit.Prepare(lib,kino,PlayMode.Solo);
+            Verify(File.Exists(popup) && SoloQuit.Prepare(lib,kino,PlayMode.Solo)==popup,"Kino solo menu not installed");
+            SoloQuit.Prepare(lib,kino,PlayMode.HostLan);
             Verify(!File.Exists(popup) && Library.MatchCode(kino)==originalCode,"Solo popup changed the co-op map code");
             File.WriteAllText(popup,"other mod extension");
-            Verify(SoloQuit.Prepare(kino,PlayMode.Solo)==null,"Existing mod extension not respected");
+            Verify(SoloQuit.Prepare(lib,kino,PlayMode.Solo)==null,"Existing mod extension not respected");
             SoloQuit.Remove(popup);
             Verify(File.ReadAllText(popup)=="other mod extension","Another mod extension was deleted");
-            string customPopup=SoloQuit.Prepare(map,PlayMode.Solo);
+            File.WriteAllBytes(popup,new byte[1824]);
+            Verify(SoloQuit.Prepare(lib,kino,PlayMode.Solo)==null && File.Exists(popup),"A mod extension the size of our earlier helper was replaced");
+            string customPopup=SoloQuit.Prepare(lib,map,PlayMode.Solo);
             Verify(File.Exists(customPopup),"New custom map missing solo quit");
-            SoloQuit.Prepare(map,PlayMode.JoinLan);
+            SoloQuit.Prepare(lib,map,PlayMode.JoinLan);
             Verify(!File.Exists(customPopup),"New custom map kept solo quit for LAN");
-            Verify(SoloQuit.Prepare(lib.Maps.First(x=>x.Stock),PlayMode.Solo)==null,"Stock map received third-party menu");
+            foreach(var original in lib.Maps.Where(x=>x.Stock))
+            {
+                string menu=SoloQuit.Prepare(lib,original,PlayMode.Solo);
+                Verify(menu==Path.Combine(lib.LocalMods,FieldOfView.Mod,"mod_ex.ff") && File.Exists(menu),"Original map missing solo quit: "+original.Id);
+                SoloQuit.Prepare(lib,original,PlayMode.HostLan);
+                Verify(!File.Exists(menu),"Original map kept solo quit for LAN: "+original.Id);
+            }
+            string roomsDir=Path.Combine(lib.LocalMods,BackroomsBundle.Mod);
+            Directory.CreateDirectory(roomsDir);
+            string roomsMenu=SoloQuit.Prepare(lib,new Entry{Id=BackroomsBundle.Mod,Mod=BackroomsBundle.Mod,Folder=roomsDir},PlayMode.Solo);
+            Verify(File.Exists(roomsMenu),"Backrooms missing solo quit");
+            Directory.Delete(roomsDir,true);
             var kinoInfo=lib.StartInfo(kino,PlayMode.Solo);
             kinoInfo.FileName=Application.ExecutablePath;
             kinoInfo.RedirectStandardOutput=true;
@@ -394,12 +917,21 @@ namespace SummoningKey
             {
                 string received=child.StandardOutput.ReadToEnd().Trim();
                 child.WaitForExit();
-                Verify(child.ExitCode==0 && received=="-applaunch|10090|+set|fs_game|mods/Kino Rezurrection 1.06|+set|deadair_fov|110|+set|cg_fov_user|100.704225"+framing+"|+map|d",
+                Verify(child.ExitCode==0 && received=="-applaunch|10090|+set|fs_game|mods/Kino Rezurrection 1.06|+set|sk_fov|110|+set|cg_fov_user|100.704225"+framing+solostart("d"),
                     "Mod folder must be one Windows argument: "+received);
             }
             Verify(lib.LogPaths(kino).Contains(Path.Combine(kinoDir,"console.log")),"Spaced mod log path");
             string kinoPrefix=prefix+" +set fs_game \"mods/Kino Rezurrection 1.06\"";
             Verify(lib.StartInfo(kino,PlayMode.Menu).Arguments==kinoPrefix,"Mod menu did not quote the folder");
+            string castleDir=Path.Combine(lib.LocalMods,"Bowser's Castle");
+            FileAt(castleDir,"mod.ff");FileAt(castleDir,"bcast.ff");
+            FileAt(castleDir,"mod.arena","{ map \"bcast\" longname \"Bowsers Castle\" gametype \"zom\" }");
+            var castle=lib.InspectPackage(castleDir).Single();
+            lib.Maps.Add(castle);
+            string castleArgs=lib.StartInfo(castle,PlayMode.Solo).Arguments;
+            Verify(castleArgs.Contains(" +set fs_game \"mods/Bowser's Castle\" ") && castleArgs.Contains("; map bcast\" +set sk_again "),
+                "Apostrophe in a mod folder broke the solo launch");
+            lib.Maps.Remove(castle);
             for(int fov=65;fov<=120;fov++)
             {
                 var user=Double.Parse(ModFov.UserValue(fov,71),System.Globalization.CultureInfo.InvariantCulture);
@@ -420,20 +952,40 @@ namespace SummoningKey
             File.WriteAllText(config,"seta cg_fov_user \"94\"");
             fovSession.Restore();
             Verify(File.ReadAllText(config)=="seta cg_fov_user \"94\"","Manual preference overwritten");
+            File.WriteAllText(config,"seta r_lodBiasRigid \"-75.5\"\r\nseta cg_fov_user \"82\"");
+            var renderOnly=new ModFov(lib.Home,null,65,true);
+            File.WriteAllText(config,"seta r_lodBiasRigid \"-1000\"\r\nseta cg_fov_user \"94\"");
+            renderOnly.Restore();
+            Verify(File.ReadAllText(config)=="seta r_lodBiasRigid \"-75.5\"\r\nseta cg_fov_user \"94\"",
+                "Rigid-distance fallback did not restore the previous bias or changed the LAN camera");
+            File.WriteAllText(config,"seta r_lodBiasRigid \"-200\"");
+            renderOnly.Restore();
+            Verify(File.ReadAllText(config)=="seta r_lodBiasRigid \"-200\"","Manual bias adjustment was lost");
+            string graphics=Path.Combine(lib.Game,"d3d9.dll");
+            foreach(string dll in new[]{null,"DXVK","T4M %s\\%s\\mod_ex.ff\0cg_fov_user\0"})
             foreach(var stock in lib.Maps.Where(x=>x.Stock))
             {
+                if(dll==null) File.Delete(graphics);
+                else File.WriteAllText(graphics,dll);
+                bool t4m=dll!=null && dll.StartsWith("T4M");
                 foreach(int fov in new[]{65,93,110,120})
                 {
                     string args=lib.StartInfo(stock,PlayMode.Solo,null,fov).Arguments;
-                    Verify(args==prefix+" +set logfile 2 +set com_startupIntroPlayed 1"+(fov==65?"":" +set fs_game mods/deadair_camera")+
-                        " +set deadair_fov "+fov+" +map "+stock.Id,"Original FOV launch: "+stock.Id);
-                    Verify(lib.LogPaths(stock,fov).All(path=>path.Contains(fov==65?"\\main\\":"\\mods\\deadair_camera\\")),"Wrong auto-exit path");
+                    Verify(args==prefix+" +set logfile 2 +set com_startupIntroPlayed 1"+(fov==65 && !t4m?"":" +set fs_game mods/summoning_key_camera")+
+                        (t4m?" +set sk_fov 65"+ModFov.Arguments(fov,65):" +set sk_fov "+fov)+" +map "+stock.Id,"Original FOV launch: "+stock.Id);
+                    Verify(!t4m || args.Contains(" +set cg_fov_user "+fov+" "),"T4M did not receive the slider value: "+stock.Id);
+                    Verify(lib.LogPaths(stock,fov).All(path=>path.Contains(fov==65 && !t4m?"\\main\\":"\\mods\\summoning_key_camera\\")),"Wrong auto-exit path");
                 }
                 Verify(lib.StartInfo(stock,PlayMode.Menu).Arguments==prefix,"Open menu must not launch a level");
             }
             var home=new LanAdapter("home","Wi-Fi",IPAddress.Parse("192.168.1.8"),false);
             var remote=new LanAdapter("vpn","ZeroTier",IPAddress.Parse("10.147.17.8"),true);
             var lan=new LanOptions(remote,2);
+            foreach(PlayMode mode in Enum.GetValues(typeof(PlayMode)))
+            {
+                string launch=lib.StartInfo(lib.Maps.First(x=>x.Stock),mode,lan,steamName:SteamPlayer.Read(lib.Steam,202)).Arguments;
+                Verify(launch.Contains(" +set name \"Night Owl\"") && !launch.Contains("Frost Runner"),"Wrong scoreboard name: "+mode);
+            }
             bool stale=false;
             try {lan.Validate(new[]{home});} catch(InvalidOperationException){stale=true;}
             Verify(stale,"Stale adapter allowed");
@@ -448,7 +1000,7 @@ namespace SummoningKey
                 string kinoLan=lib.StartInfo(kino,mode,lan).Arguments;
                 Verify(kinoLan.StartsWith(kinoPrefix+" ") && !kinoLan.Contains("cg_fov") && !kinoLan.Contains("cg_gun"),"Kino LAN launch changed");
                 string cmd=lib.StartInfo(map,mode,lan).Arguments;
-                Verify(cmd.StartsWith(prefix+" +set fs_game mods/map_pack ") && !cmd.Contains("+map "),"Co-op must load the mod, not a solo map");
+                Verify(cmd.StartsWith(prefix+" +set fs_game mods/map_pack ") && !cmd.Contains("+map ") && !cmd.Contains("sk_solo"),"Co-op must load the mod, not a solo map");
                 Verify(cmd.Contains("+set net_ip 10.147.17.8 ") && !cmd.Contains("main_online") &&
                     !cmd.Contains("xsigninlive") && !cmd.Contains("HostOnline"),"Not using private LAN");
                 if(mode==PlayMode.HostLan) Verify(cmd.Contains("+xstartpublicpartyhost") && cmd.Contains("+set ui_mapname hallway") &&
@@ -457,7 +1009,7 @@ namespace SummoningKey
                     cmd.Contains("+set net_port 28961 ") && !cmd.Contains("partyhost"),"Join browser");
                 string original=lib.StartInfo(lib.Maps.First(x=>x.Stock),mode,lan).Arguments;
                 Verify(!original.Contains("+devmap") && !original.Contains("+map ") && !original.Contains("com_startupIntroPlayed") &&
-                    !original.Contains("deadair_") && !cmd.Contains("deadair_"),"Stock co-op used the solo camera or map");
+                    !original.Contains("sk_") && !original.Contains(FieldOfView.Mod) && !cmd.Contains("sk_") && !cmd.Contains(FieldOfView.Mod),"Stock co-op used the solo camera or map");
             }
             for(int i=2;i<=4;i++)
                 Verify(lib.StartInfo(map,PlayMode.JoinLan,new LanOptions(home,i)).Arguments.Contains("+set net_ip 192.168.1.8 +set net_port "+(28959+i)+" "),"Guest slot");
@@ -480,20 +1032,113 @@ namespace SummoningKey
             Verify(lib.SetupIssue!=null,"Missing client not detected");
             Console.WriteLine("Fixture checks passed.");
         }
+        static byte[] TestModel(string name)
+        {
+            var data=new byte[320];
+            using(var writer=new BinaryWriter(new MemoryStream(data)))
+            {
+                writer.Write(-1);
+                writer.Write(new byte[]{1,1,3,0});
+                writer.BaseStream.Position=32;
+                writer.Write(-1L);
+                writer.Write(300f);writer.Write((ushort)2);
+                writer.BaseStream.Position=68;
+                writer.Write(1200f);writer.Write((ushort)1);writer.Write((ushort)2);
+                writer.BaseStream.Position=92;writer.Write((byte)1);
+                writer.BaseStream.Position=192;writer.Write(84f);writer.Write((ushort)2);
+                writer.BaseStream.Position=228;writer.Write(Encoding.ASCII.GetBytes(name));
+            }
+            return data;
+        }
+        static void VisibilityChecks(string root)
+        {
+            var map=new Entry{Folder=Path.Combine(root,"Custom map"),Mod="Custom map",Id="zombie_trial"};
+            Directory.CreateDirectory(map.Folder);
+            string path=Path.Combine(map.Folder,"zombie_trial_patch.ff");
+            var broken=TestModel("zombie_vending_jugg");
+            broken[74]=6;
+            byte[] zone=new byte[36].Concat(TestModel("bo1_zombie_vending_doubletap_on"))
+                .Concat(TestModel("zombie_3rd_perk_bottle_jugg")).Concat(broken)
+                .Concat(TestModel("bo2_p6_zm_vending_electric_cherry_off")).ToArray();
+            BitConverter.GetBytes(zone.Length-36).CopyTo(zone,0);
+            using(var stream=File.Create(path)) PerkVisibility.WriteZone(stream,zone);
+            var original=File.ReadAllBytes(path);
+            Verify(PerkVisibility.Prepare(new Entry{Folder=map.Folder,Id=map.Id})==0 &&
+                File.ReadAllBytes(path).SequenceEqual(original),"Stock map was modified");
+            FileAt(map.Folder,"mod_ex.ff","custom extension");
+            FileAt(map.Folder,"zombie_trial.ff","unsupported format");
+            Verify(PerkVisibility.Prepare(map)==2,"Did not find both valid machine variants");
+            Verify(PerkVisibility.Prepare(map)==2 && Directory.GetFiles(map.Folder,"*.bak").Length==1,
+                "Recovery failed after an interrupted solo session");
+            var expected=(byte[])zone.Clone();
+            foreach(int offset in new[]{36+68,36+3*320+68}) BitConverter.GetBytes(1000000f).CopyTo(expected,offset);
+            using(var stream=File.OpenRead(path))
+            {
+                var adjusted=PerkVisibility.ReadZone(stream);
+                Verify(adjusted.SequenceEqual(expected) && PerkVisibility.Extend(adjusted)==0,
+                    "Unexpected changes outside the last machine cutoffs, or patch not idempotent");
+            }
+            PerkVisibility.Restore(map);
+            Verify(File.ReadAllBytes(path).SequenceEqual(original) && !Directory.GetFiles(map.Folder,"*.bak").Any() &&
+                File.ReadAllText(Path.Combine(map.Folder,"mod_ex.ff"))=="custom extension","Original map not restored");
+            var damaged=(byte[])original.Clone();
+            damaged[damaged.Length-1]^=1;
+            File.WriteAllBytes(path,damaged);
+            Verify(PerkVisibility.Prepare(map)==0 && File.ReadAllBytes(path).SequenceEqual(damaged),"Invalid file modified");
+            File.WriteAllBytes(path,original);
+            PerkVisibility.Prepare(map);
+            File.WriteAllText(path,"map update");
+            bool refused=false;
+            try {PerkVisibility.Restore(map);} catch(IOException){refused=true;}
+            Verify(refused && File.ReadAllText(path)=="map update" &&
+                File.ReadAllBytes(Directory.GetFiles(map.Folder,"*.bak").Single()).SequenceEqual(original),
+                "An intervening map update or its original backup was lost");
+            Console.WriteLine("Perk visibility: final mesh only, unsupported files, recovery and update conflicts passed.");
+        }
         const string Loaded="LOADING... maps/nazi_zombie_backrooms.d3dbsp\r\nCL_InitCGame:  0.06 seconds\r\n";
         const string Tag="test-launch";
-        const string Marker="      dvar set deadair_launch "+Tag+"\r\n";
+        const string Marker="      dvar set sk_launch "+Tag+"\r\n";
         const string Left="Disconnecting: Disconnected from server\r\n      dvar set sv_disableClientConsole 0\r\n----- Server Shutdown -----\r\n";
         const string Menu="Unloaded fastfile nazi_zombie_backrooms\r\nLoading fastfile ui\r\nLoading fastfile 'ui'\r\n";
         const string Ready="Controller #0 signed in locally\r\nSave Message First Frame Shown: 9743\r\n";
         const string LostDevice="DB_BeginRecoverLostDevice()...\r\nR_ReleaseWorld()...\r\n";
         static void SessionChecks(string root)
         {
+            var attempt=new Attempt();
+            Verify(attempt.Observe(0,false,0,true,0)==RecordingAction.None &&
+                attempt.Observe(200,true,1500,true,4)==RecordingAction.None &&
+                attempt.Observe(400,true,1700,true,4)==RecordingAction.Start,"Start only on advancing gameplay");
+            Verify(attempt.Observe(420,true,1700,true,5)==RecordingAction.None &&
+                attempt.Observe(490,true,1700,true,4)==RecordingAction.Pause &&
+                attempt.Observe(6000,true,1700,true,4)==RecordingAction.None &&
+                attempt.Observe(6020,true,1710,true,4)==RecordingAction.None &&
+                attempt.Observe(6230,true,1920,true,4)==RecordingAction.Resume,"A pause or cancelled restart must keep the same file");
+            Verify(attempt.Observe(6350,true,1920,true,4)==RecordingAction.Pause &&
+                attempt.Observe(6430,true,50,true,4)==RecordingAction.Stop &&
+                attempt.Observe(6500,true,70,false,4)==RecordingAction.None &&
+                attempt.Observe(6720,true,290,true,4)==RecordingAction.Start &&
+                attempt.Observe(6900,false,0,true,0)==RecordingAction.Stop &&
+                attempt.Observe(6950,false,0,true,0)==RecordingAction.None,"Same-map restart or quit did not finalize exactly once");
+            foreach(int initial in new[]{0,4})
+            {
+                var fast=new Attempt();
+                int next=initial^4;
+                fast.Observe(0,true,5000,true,initial);
+                Verify(fast.Observe(200,true,5200,true,initial)==RecordingAction.Start &&
+                    fast.Observe(300,true,5200,true,initial)==RecordingAction.Pause &&
+                    fast.Observe(3000,true,5400,true,next)==RecordingAction.Stop &&
+                    fast.Observe(3015,true,5415,true,next)==RecordingAction.None &&
+                    fast.Observe(3030,true,5430,true,next)==RecordingAction.None &&
+                    fast.Observe(3200,true,5600,true,next)==RecordingAction.Start &&
+                    fast.Observe(3400,true,5800,true,next|1)==RecordingAction.None &&
+                    fast.Observe(3600,true,6000,true,initial)==RecordingAction.Stop,
+                    "Fast restart with an advancing clock must split once in either direction");
+            }
             string path=Path.Combine(root,"console.log");
             File.WriteAllText(path,"logfile opened on previous session\n"+Marker+Loaded+Left+Menu+Ready);
             var log=new MatchLog(path,"nazi_zombie_backrooms",Tag);
             Verify(!log.ReturnedToMenu() && !log.Identified,"Stale log");
-            File.WriteAllText(path,"\nlogfile opened on current session\n      deadair_launch \""+Tag+"\"\n"+Menu+Left+Menu+Ready);
+            File.WriteAllText(path,"\nlogfile opened on current session\n      sk_launch \""+Tag+"\"\n"+Menu+Left+Menu+Ready);
             Verify(!log.ReturnedToMenu(),"Startup is not a map exit");
             Verify(log.Identified,"Quoted session marker not detected");
             File.AppendAllText(path,Loaded.Replace("backrooms","factory")+Left+Menu+Ready);
@@ -601,9 +1246,98 @@ namespace SummoningKey
             Console.WriteLine("Folder menu click, dismiss and reopen passed.");
             return popup;
         }
+        [System.Runtime.InteropServices.DllImport("obs.dll")] static extern IntPtr obs_get_source_by_name(string name);
+        [System.Runtime.InteropServices.DllImport("obs.dll")] static extern IntPtr obs_data_create_from_json(string json);
+        [System.Runtime.InteropServices.DllImport("obs.dll")] static extern void obs_source_update(IntPtr source,IntPtr data);
+        [System.Runtime.InteropServices.DllImport("obs.dll")] static extern void obs_data_release(IntPtr data);
+        [System.Runtime.InteropServices.DllImport("obs.dll")] static extern void obs_source_release(IntPtr source);
+        static void Card(uint color)
+        {
+            IntPtr source=obs_get_source_by_name("World at War");
+            IntPtr settings=obs_data_create_from_json("{\"color\":"+color+"}");
+            try {obs_source_update(source,settings);}
+            finally {obs_data_release(settings);obs_source_release(source);}
+        }
+        static void RecordSample(string folder)
+        {
+            using(var obs=new ObsStudio())
+            {
+                obs.Initialize(true);
+                obs.SetSource("color_source_v3",new {width=2560,height=1440,color=0xff3040b0u});
+                Thread.Sleep(400);
+                Verify(obs.Capturing,"No OBS video source");
+                var attempt=new Attempt();
+                int saved=0;
+                Action<long,int,int> sample=(now,time,flags)=>SoloRecording.Apply(obs,
+                    attempt.Observe(now,true,time,obs.Capturing,flags),folder,"test",ref saved);
+                sample(0,1000,4);
+                sample(200,1200,4);
+                Thread.Sleep(1400);
+                sample(1600,2600,4);
+                Card(0xffffffff); // White represents a menu and must never reach the file.
+                Thread.Sleep(85);
+                sample(1685,2600,4);
+                Thread.Sleep(1600);
+                Card(0xff20a030);
+                sample(3285,2600,4);
+                Thread.Sleep(ObsStudio.BufferMs+30);
+                sample(3465,2780,4);
+                Thread.Sleep(1200);
+                sample(4665,3980,4);
+                sample(4750,3980,4);
+                Thread.Sleep(200);
+                // A confirmed fast_restart switches servers without rewinding the clock.
+                sample(4950,4000,0);
+                Verify(saved==1 && !obs.Active,"The first file was not finalized on fast restart");
+                Card(0xffcc3020);
+                sample(4965,4015,0);
+                Thread.Sleep(200);
+                sample(5165,4215,0);
+                Verify(obs.Active,"Recording did not restart after the pause buffer cleared");
+                Thread.Sleep(1200);
+                SoloRecording.Apply(obs,attempt.Observe(6365,false,0,false,0),folder,"test",ref saved);
+                Verify(saved==2 && Directory.GetFiles(folder,"test *.mkv").Length==2,"Expected separate MKVs for both attempts");
+            }
+        }
         [STAThread]
         public static void Main(string[] args)
         {
+            if(args.Length==2 && args[0]=="--obs-sample"){RecordSample(args[1]);return;}
+            if(args.Length==1 && args[0]=="--obs")
+            {
+                var directory=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"sk-obs-"+Guid.NewGuid().ToString("N")));
+                try
+                {
+                    var info=SoloRecording.Prepare(directory.FullName,"--obs-sample \""+Environment.CurrentDirectory+"\"");
+                    info.RedirectStandardError=info.RedirectStandardOutput=false;
+                    using(var child=Process.Start(info))
+                    {
+                        child.WaitForExit();
+                        Verify(child.ExitCode==0,"OBS sample recording failed.");
+                    }
+                }
+                finally {directory.Delete(true);}
+                return;
+            }
+            if(args.Length==1 && (args[0]=="--browse" || args[0]=="--refresh"))
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+                var directory=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"sk-browse-"+Guid.NewGuid().ToString("N")));
+                try {BrowseOnline(directory.FullName,args[0]=="--refresh");}
+                finally {directory.Delete(true);}
+                return;
+            }
+            if(args.Length==2 && args[0]=="--index-maps")
+            {
+                var items=MapIndex.Fetch(args[1],true,new Listing[0],CancellationToken.None,Console.WriteLine);
+                if(args[1]==Listing.Repo)
+                    items=MapIndex.Merge(items,MapIndex.Read(Encoding.UTF8.GetString(FieldOfView.Resource("maps.tsv"))));
+                File.WriteAllLines(args[1]+".tsv",items.Select(x=>x.Row));
+                Console.WriteLine(items.Count+" unique listings");
+                return;
+            }
             if(args.Length==1 && args[0]=="--install")
             {
                 var directory=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"summoning-install-"+Guid.NewGuid().ToString("N")));
@@ -623,7 +1357,7 @@ namespace SummoningKey
                     var linked=UgxCatalog.ReadLink(topic.Url,CancellationToken.None);
                     Verify(linked.Author==topic.Author && linked.Title==topic.Title,"UGX author/title mismatch");
                     int photos=catalog.Fetch(topic,CancellationToken.None);
-                    Verify(photos>0,"No preview from the linked release");
+                    Verify(photos>0 && UgxCatalog.PublicCover(catalog.ReadCover(topic)),"No public preview from the linked release");
                     Console.WriteLine("UGX online: "+catalog.All.Count()+" releases, "+linked+" / "+photos+" preview(s)");
                 }
                 finally {directory.Delete(true);}
@@ -637,8 +1371,10 @@ namespace SummoningKey
             var tmp=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"summoning-check-"+Guid.NewGuid().ToString("N")));
             try
             {
-                CatalogChecks(tmp.FullName); InstallChecks(tmp.FullName); Fixtures(tmp.FullName);
-                SessionChecks(tmp.FullName); CoopChecks(tmp.FullName);
+                CatalogChecks(tmp.FullName); SourceChecks(tmp.FullName); InstallChecks(tmp.FullName); Fixtures(tmp.FullName);
+                VisibilityChecks(tmp.FullName); SessionChecks(tmp.FullName); CoopChecks(tmp.FullName); DiscordChecks(); DownloadChecks(tmp.FullName);
+                if(Directory.Exists(Path.Combine(Application.StartupPath,"7zip")))
+                    PackageChecks(Directory.CreateDirectory(Path.Combine(tmp.FullName,"Package")).FullName);
                 SampleLibrary(tmp.FullName);
             }
             finally {tmp.Delete(true);}
@@ -669,7 +1405,14 @@ namespace SummoningKey
                 Console.WriteLine(info.Arguments);
                 Verify(info.FileName==lib.Steam && !info.UseShellExecute && info.WorkingDirectory==Path.GetDirectoryName(lib.Steam),"Unexpected game launch target");
                 if(x.Id=="nazi_zombie_backrooms")
-                    Verify(info.Arguments=="-applaunch 10090 +set logfile 2 +set fs_game mods/nazi_zombie_backrooms +set deadair_fov 110 +map nazi_zombie_backrooms","Backrooms launch mismatch");
+                    Verify(info.Arguments=="-applaunch 10090 +set logfile 2 +set fs_game mods/nazi_zombie_backrooms +set sk_fov 110 +set "+EarlierName.Fov+" 110 +map nazi_zombie_backrooms","Backrooms launch mismatch");
+                if(x.Id!="nazi_zombie_backrooms") continue;
+                string graphics=Path.Combine(lib.Game,"d3d9.dll");
+                File.WriteAllText(graphics,"cg_fov_user");
+                foreach(int fov in new[]{65,80,110})
+                    Verify(lib.StartInfo(x,PlayMode.Solo,null,fov).Arguments=="-applaunch 10090 +set logfile 2 +set fs_game mods/nazi_zombie_backrooms +set sk_fov 65 +set "+
+                        EarlierName.Fov+" 65"+ModFov.Arguments(fov,65)+" +map nazi_zombie_backrooms","Backrooms FOV did not use T4M");
+                File.Delete(graphics);
             }
             ContextMenuStrip locations;
             using(var main=new Manager(lib))
@@ -702,9 +1445,15 @@ namespace SummoningKey
                         main.Fov.PaintSlider(sg);
                         g.DrawImageUnscaled(slider,main.Fov.Left,main.Fov.Top);
                     }
+                    var record=main.Controls.OfType<CheckBox>().Single(c=>c.Text=="Record solo");
+                    using(var face=new Bitmap(record.Width,record.Height))
+                    {
+                        record.DrawToBitmap(face,record.ClientRectangle);
+                        g.DrawImageUnscaled(face,record.Left,record.Top);
+                    }
                     foreach(var b in main.Controls.OfType<ActionButton>())
                     {
-                        if(b.Text=="UGX details" && !((Entry)main.List.SelectedItem).Community) continue;
+                        if(b.Text=="Map details" && !((Entry)main.List.SelectedItem).Community) continue;
                         Verify(main.ClientRectangle.Contains(b.Bounds),"Button outside the client area: "+b.Text);
                         using(var face=new Bitmap(b.Width,b.Height))
                         using(var bg=Graphics.FromImage(face))
@@ -723,13 +1472,45 @@ namespace SummoningKey
                 Verify(main.List.Items.Count==lib.Maps.Count,"Initial list");
                 main.Search.Text="nazi_zombie_factory";
                 Verify(main.List.Items.Count==lib.Maps.Count(x=>x.Id=="nazi_zombie_factory"),"Search by identifier");
+                Verify(main.CurrentActivity().details=="Der Riese","Presence follows selected title, not the file name");
+                Verify(main.CurrentActivity().Image.Contains("zwr.gg/uploads/"),"Original map should use public map art");
                 main.Search.Text="!unlikely-no-map!";
                 Verify(main.List.Items.Count==0,"Empty state");
+                Verify(main.CurrentActivity().state=="Browsing maps" && main.CurrentActivity().Image.EndsWith("SummoningKey.png"),
+                    "Empty list clears the previous map and image");
                 main.Search.Clear();
                 Verify(main.List.Items.Count==lib.Maps.Count,"Reset search");
                 locations=CheckMenu(main);
             }
             Verify(locations.IsDisposed,"Folder menu outlived the manager");
+            SampleBrowser(lib);
+        }
+        static void SampleBrowser(Library lib)
+        {
+            // Keep the release screenshot offline, without redistributing a map author's images.
+            foreach(string source in Listing.Sources)
+                FileAt(lib.GalleryPath,source==Listing.Ugx?"recent.tsv":source+".tsv","");
+            using(var browser=new MapBrowser(lib,1))
+            using(var illustration=Gallery.Preview(FieldOfView.Resource("custom.jpg")))
+            {
+                browser.Opacity=0;
+                browser.ShowInTaskbar=false;
+                browser.Show();
+                var search=browser.Controls.OfType<TextBox>().Single();
+                search.Text="winter";
+                search.Select(search.TextLength,0);
+                browser.Controls.OfType<PictureBox>().Single().Image=illustration;
+                browser.Controls.OfType<Label>().Single(l=>l.Text=="Loading preview...").Visible=false;
+                using(var frame=new Bitmap(browser.Width,browser.Height))
+                {
+                    browser.DrawToBitmap(frame,new Rectangle(Point.Empty,frame.Size));
+                    var origin=browser.PointToScreen(Point.Empty);
+                    using(var client=frame.Clone(new Rectangle(origin.X-browser.Left,origin.Y-browser.Top,
+                        browser.ClientSize.Width,browser.ClientSize.Height),frame.PixelFormat))
+                        client.Save("CatalogPreview.png");
+                }
+                browser.Close();
+            }
         }
     }
 }

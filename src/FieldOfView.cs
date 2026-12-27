@@ -5,7 +5,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -50,13 +49,14 @@ namespace SummoningKey
             return 0;
         }
 
-        static readonly Regex Setting=new Regex(@"(?im)^seta[ \t]+(cg_fov_user|cg_fov_default|cg_fovComp_enable|cg_fovComp_fovscale)[ \t]+""([0-9.]+)""");
+        internal const int RigidBias=-1000;
+        static readonly Regex Setting=new Regex(@"(?im)^seta[ \t]+(cg_fov_user|cg_fov_default|cg_fovComp_enable|cg_fovComp_fovscale|r_lodBiasRigid)[ \t]+""(-?[0-9.]+)""");
         static readonly Encoding Bytes=Encoding.GetEncoding(28591);
         readonly string path;
         readonly Dictionary<string,string> previous=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string,double> requested=new Dictionary<string,double>(StringComparer.OrdinalIgnoreCase);
 
-        internal ModFov(string home,int fov,int spawnFov)
+        internal ModFov(string home,int? fov,int spawnFov,bool extendRigid=false)
         {
             string profiles=Path.Combine(home,"players","profiles");
             string active=Path.Combine(profiles,"active.txt");
@@ -66,8 +66,16 @@ namespace SummoningKey
                 throw new InvalidDataException("Cannot identify the active WaW profile.");
             path=Path.Combine(profiles,profile,"config.cfg");
             if(!File.Exists(path)) return;
-            previous["cg_fov_user"]="65";
-            requested["cg_fov_user"]=Double.Parse(UserValue(fov,spawnFov),CultureInfo.InvariantCulture);
+            if(extendRigid)
+            {
+                previous["r_lodBiasRigid"]="0";
+                requested["r_lodBiasRigid"]=RigidBias;
+            }
+            if(fov.HasValue)
+            {
+                previous["cg_fov_user"]="65";
+                requested["cg_fov_user"]=Double.Parse(UserValue(fov.Value,spawnFov),CultureInfo.InvariantCulture);
+            }
             if(fov>FieldOfView.Min)
             {
                 previous["cg_fov_default"]="65";
@@ -90,7 +98,7 @@ namespace SummoningKey
                 Group value=match.Groups[2];
                 double saved,expected;
                 if(!requested.TryGetValue(key,out expected) || value.Value==previous[key] ||
-                   !Double.TryParse(value.Value,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out saved) ||
+                   !Double.TryParse(value.Value,NumberStyles.AllowDecimalPoint|NumberStyles.AllowLeadingSign,CultureInfo.InvariantCulture,out saved) ||
                    Math.Abs(saved-expected)>0.001) return match.Value;
                 int offset=value.Index-match.Index;
                 return match.Value.Remove(offset,value.Length).Insert(offset,previous[key]);
@@ -109,10 +117,7 @@ namespace SummoningKey
     internal static class FieldOfView
     {
         internal const int Min=65, Max=120, Default=110;
-        internal const string Mod="deadair_camera";
-        const string OriginalCameraHash="051F11F909F116824906BEDE2DD5D9068F4F718D7D8534E339C68DCD51A751E1";
-        const string DerRieseWeaponsHash="97F69C08FB53E27154E1A835DD47A59BB8A2E5F3E2B2CFECFFE5132D483C087C";
-        const string SharedWeaponsHash="611B40E7951C5C9DE9F1388CF3299995BCB621145DAF643242228FE89AC54629";
+        internal const string Mod="summoning_key_camera";
 
         internal static int Read(string file)
         {
@@ -150,12 +155,8 @@ namespace SummoningKey
             }
         }
 
-        static bool KnownFile(string name,byte[] current)
+        internal static bool OurWeapons(byte[] current)
         {
-            string hash;
-            using(var sha=SHA256.Create()) hash=BitConverter.ToString(sha.ComputeHash(current)).Replace("-","");
-            if(name=="mod.ff") return hash==OriginalCameraHash;
-            if(hash==DerRieseWeaponsHash || hash==SharedWeaponsHash) return true;
             return Assembly.GetExecutingAssembly().GetManifestResourceNames()
                 .Any(r=>r.EndsWith(".iwd",StringComparison.Ordinal) && current.SequenceEqual(Resource(r)));
         }
@@ -169,8 +170,8 @@ namespace SummoningKey
             {
                 var current=File.ReadAllBytes(path);
                 if(data!=null && current.SequenceEqual(data)) return;
-                if(!KnownFile(name,current))
-                    throw new InvalidDataException("The deadair_camera mod folder contains a different "+name+". Back it up outside mods and try again.");
+                if(name=="mod.ff" || !OurWeapons(current))
+                    throw new InvalidDataException("The "+Mod+" mod folder contains a different "+name+". Back it up outside mods and try again.");
             }
             if(data==null)
             {

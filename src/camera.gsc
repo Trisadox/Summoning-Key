@@ -1,8 +1,8 @@
-deadair_camera()
+sk_camera()
 {
     self endon("disconnect");
     level endon("intermission");
-    fov = GetDvarInt("deadair_fov");
+    fov = GetDvarInt("sk_fov");
     if (fov < 65 || fov > 120)
         return;
     self waittill("spawned_player");
@@ -12,7 +12,7 @@ deadair_camera()
     if (players.size != 1)
         return;
     self SetClientDvars("cg_fov", fov, "cg_fovScale", 1);
-    self thread deadair_reset_viewmodel();
+    self thread sk_reset_viewmodel();
 
     // Keep the sleeve and magazine handoffs below the frame without zooming the world.
     wide = (fov - 65) / 45.0;
@@ -29,7 +29,7 @@ deadair_camera()
     }
 }
 
-deadair_reset_viewmodel()
+sk_reset_viewmodel()
 {
     self endon("disconnect");
     level waittill("intermission");

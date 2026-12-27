@@ -1,16 +1,54 @@
-SUMMONING KEY  |  World at War Zombies  /  Steam edition
+SUMMONING KEY 1.1.0  |  World at War Zombies  /  Steam edition
 Trisadox | 364045616+Trisadox@users.noreply.github.com
 THIS MATERIAL IS NOT MADE OR SUPPORTED BY ACTIVISION.
 Free, noncommercial community launcher and helpers for the retail game.
 
-Summoning Key keeps your existing library, artwork, and preferences. The
-DeadAir data folder and deadair_camera helper retain their original names
-for compatibility; you do not need to move or rename them.
+New here? Read Start Here.txt first. Press Ctrl+F in this guide to find
+BROWSE MAPS, PLAY SOLO, PLAY TOGETHER, RECORD SOLO or DISCORD ACTIVITY.
 
-Each player needs Windows, .NET Framework 4.8, Steam and their own installed
+Updating from an earlier version? Close WaW, wait for the launcher to finish
+cleanup and close it. Extract the entire new ZIP to a fresh folder, including
+7zip, then update your shortcut. Start the new launcher with the game closed.
+Your settings and artwork move to the SummoningKey folder automatically.
+Your maps stay where they are. WaW keeps separate stats for the original maps
+when using the summoning_key_camera helper. Earlier stats stay in your profile.
+
+Each player needs Windows 10/11 x64, .NET Framework 4.8 or later, Steam and an installed
 Steam copy of Call of Duty: World at War (App 10090). Run the game at least once
 to complete Steam setup. Choose the Singleplayer / Co-op client if asked, not
 the competitive Multiplayer executable. No Plutonium installation is needed.
+
+STEAM DISPLAY NAME
+Keep Steam signed in before launching. Summoning Key checks the active
+account's local Steam display name each time you launch a map or menu,
+including LAN games. No Steam password or API key is needed. After switching
+accounts, launch WaW again. If Steam has not refreshed a recent rename yet,
+restart Steam first.
+
+WaW's scoreboard supports shorter names than Steam. The launcher filters
+unsupported characters and limits the name to 20 characters and 31 UTF-8
+bytes. If no usable name is available, WaW keeps its existing name and the
+launcher shows a notice. This does not rename profiles, move saves, change
+online accounts or edit existing records on Zombies World Records.
+
+DISCORD ACTIVITY (optional, off by default)
+Choose Discord > Enable in the launcher. The Summoning Key ID is built in.
+No developer account, bot or token is required. Existing IDs are preserved.
+In Discord desktop, enable sharing in User Settings > Activity Privacy.
+The launcher shows a status preview and retries if Discord starts later.
+
+The highlighted map is shared, including the default selection. Rapid changes
+may take a few seconds. Launching starts a new timer and pins the original
+title and mode until WaW exits; in-game map changes are not tracked. Friends
+can see elapsed time, public cover art, a project link and, where available,
+the release link and author. Discord can hide buttons on your own profile.
+Open Discord in the launcher to preview the public image. The launcher checks
+the installation source and catalog title, keeping different map editions
+separate. A manual release choice in Map details takes priority when it has
+a public cover. Without a reliable match, the launcher uses its own icon.
+No local artwork, file paths or LAN addresses are uploaded. Closing the
+launcher clears its activity. Discord > Turn off also removes the saved ID
+from %LOCALAPPDATA%\SummoningKey\discord-app-id.txt.
 
 OPTIONAL FRIEND PACK (not included in this download)
 Skip this section unless you already have the matching Lost Property bundle.
@@ -65,13 +103,37 @@ local connection. Open menu loads the selected mod without starting a match.
 Copy command supplies the console command if a custom map needs a manual
 start. As in UGX Map Manager, Open menu selects the mod and Play solo also
 starts the map ID from its arena file. EXE installers are not run again.
+Community solo launches briefly let the mod initialize before loading the
+level. The mod menu may appear momentarily. No second click is needed there.
+If WaW opens the Select/Create Online Profile screen instead, wait a few
+seconds. With T4M, Summoning Key starts the map from that screen and retries
+once if the map drops out. You do not need to create or select a profile.
+Mods with their own mod_ex.ff or profile menu do not get this fallback.
 Third-party maps start without forced console logging to avoid script errors.
-For community maps with T4M R49, use Play solo, then Esc > Quit > Quit
+With T4M R49 on original and compatible custom maps, use Play solo, then Esc > Quit > Quit
 to desktop. Summoning Key temporarily supplies a mod_ex.ff confirmation menu and
 removes it on exit. It never replaces an existing third-party mod_ex.ff.
 Open menu and co-op keep their usual behavior. A mod with its own mod_ex.ff,
 a replacement pause menu or an unsupported installation path may require
-you to exit WaW manually. No original map file is edited.
+you to exit WaW manually. Steam's original map files are not edited.
+
+PERK MACHINE VISIBILITY
+Play solo checks each downloaded map when you launch it. For recognized
+machines, it keeps the last, least detailed mesh visible at long distances.
+Normal detail changes, walls, fog and map scripts still apply. It cannot
+restore a machine the map itself hides or removes.
+
+Preparing a map can add a few seconds. The launcher temporarily swaps in
+adjusted versions of supported mod, level and patch fastfiles, with the
+originals saved alongside as .sk-perks-*.bak. Keep Summoning Key open,
+and do not edit or reinstall a map during a game. It restores the originals
+after exit. If interrupted, close WaW and reopen Summoning Key. If either
+file changed, it keeps both and reports the conflict instead of overwriting.
+
+Original maps, Open menu and LAN use unchanged map files. T4M Enhanced R49
+can extend draw distance for rigid objects when no targeted adjustment is
+available. This fallback may cost some performance and has a finite range.
+The launcher restores the previous setting on exit.
 
 Keep Summoning Key running for solo auto-exit on the originals and Backrooms.
 It tracks only the launch-tagged CoDWaW.exe, never Steam.
@@ -81,30 +143,55 @@ After a confirmed quit and unload, it can close a stalled solo game after
 five seconds without log progress. Co-op and menu launches do not auto-exit:
 players can stay in their lobby between games. Close WaW to switch mods.
 
+RECORD SOLO WITH OBS STUDIO
+Check Record solo before Play solo. Uncheck it before the next launch to
+turn it off. It is off by default. Keep Summoning Key open during the game.
+Open Map folders > OBS recordings to find Videos\Summoning Key. Each MKV
+uses the map ID and start time. Open menu and co-op never start capture.
+
+Recording waits for gameplay. Pausing and resuming keeps one file, including
+when you cancel a restart. Confirming Restart Level finishes the current
+file even on a fast restart with no loading screen. Recording starts again
+when the level is playable. Quit stops recording. The recorder reads the
+solo map, clock, snapshot and loading flags in the launched Steam 1.7 client.
+Custom menus that do not pause the simulation may still appear in the video.
+
+Requires Windows 11, 64-bit OBS Studio 32 installed under Program Files and
+AMD hardware AV1 encoding. The launcher uses OBS Game Capture and application
+audio only. No microphone or desktop capture, profile changes or WebSocket
+password are needed. If capture fails, check the launcher status and close
+other programs capturing the same game.
+
+Use 2560x1440 in WaW for native detail. Output is 1440p60 AV1, Quality preset,
+CQP 18, 2-second keyframes and 48 kHz stereo AAC at 256 kbps. This targets
+visually transparent compression, not bit-for-bit lossless video. Fast motion
+and noisy scenes take more space. Use an AV1-capable player.
+
 SOLO FIELD OF VIEW
 Drag Solo FOV before Play solo or focus it and use the arrow keys. Home sets
 65 (stock) and End sets 120. One setting applies across maps. The default is
-110; your choice is saved in %LOCALAPPDATA%\DeadAir\fov.txt. Changes take
+110; your choice is saved in %LOCALAPPDATA%\SummoningKey\fov.txt. Changes take
 effect at the next solo launch, not during a running match or in co-op.
-Original maps above 65 use a small local mods\deadair_camera helper. Its
+Original maps use a small local mods\summoning_key_camera helper at every FOV
+with T4M (for the quit menu), or above 65 without T4M. Its
 camera_weapons.iwd is selected at launch to match the weapon models in each
 of the four original maps, including Shi No Numa's Arisaka and sawed-off
 shotgun. At wide settings the helper brings the hands closer and slightly lower
 to reduce exposed sleeves and floating magazines. It eases back to the normal
 position as you aim, without changing the world FOV during melee or reloads.
 It does not replace the original animations. Summoning Key installs missing helper
-files and upgrades known, unmodified camera and weapon files automatically. At 65
-the originals use the base game. For third-party maps, Play solo uses
-T4M R49's user FOV adjustment. Summoning Key reads the spawn camera in the mod's
+files and upgrades known, unmodified camera and weapon files automatically.
+With T4M R49, Play solo sets cg_fov_user and keeps the helper's cg_fov at 65
+so the view is scaled only once. For custom maps it reads the spawn camera in the mod's
 IWD scripts, falling back to 65 degrees (71 for Kino). If the camera is
-set by other scripts, enter the unadjusted base angle under UGX details.
+set by other scripts, enter the unadjusted base angle under Map details.
 For every community map in Play solo above 65 degrees, T4M also moves the
 weapon closer and lower during hip fire, reloads and melee, blending back to
 normal at full aim. This is automatic, even without a UGX catalog match. It
 changes framing, not the animations or the map's files. A custom weapon rig
 can still show clipping. Keep Summoning Key open until WaW exits so it can restore
 your previous T4M camera settings.
-Backrooms: Lost Property reads the slider setting directly.
+Without T4M, the compatible Backrooms build reads the slider setting directly.
 
 F5 rescans installed maps. Ctrl+F focuses search. The manager reads:
   %LOCALAPPDATA%\Activision\CoDWaW\mods
@@ -112,7 +199,7 @@ F5 rescans installed maps. Ctrl+F focuses search. The manager reads:
 Keep each mod folder directly inside a mods directory. Do not put ZIP files
 or an extra wrapper folder there. A valid custom map normally contains a
 level .ff, a mod.ff and at least one .iwd. A map and its mod folder can have
-different names. Spaces in mod folder names are supported; the internal map ID
+different names. Mod folders can include spaces and apostrophes; the map ID
 must not contain spaces. Arena metadata and filenames determine how to launch;
 online release information only changes the display.
 Some maps require a separate runtime, such as T4M R49 for Kino: Rezurrection
@@ -120,25 +207,68 @@ Some maps require a separate runtime, such as T4M R49 for Kino: Rezurrection
 Some unusual packages may require their own launcher. Check Map folders for
 duplicate, nested or unreadable packages. Keep only one version of a mod.
 
-UGX RELEASES AND GALLERY
-Install a map using its installer as usual. Summoning Key watches both mod folders,
+BROWSE MAPS
+Choose Browse maps (Ctrl+B). Search by map or author, filter by site, sort
+or hide installed titles. Select a result, then a source row below its preview.
+Newest releases uses the latest known release date across sites or the date
+from the selected site. Record boards use the matching WaW release date.
+Newest on COD Repo and Oldest on COD Repo use that site's dates only.
+You can also sort by title, creator, installation status, source count,
+record categories or last known COD Repo views. Missing values appear last.
+Close WaW. Select a trusted release and click Install. The launcher downloads
+the package, extracts only map files, verifies the new entry in your library
+and removes the temporary package. Existing folders are not replaced. When
+an author lists multiple files, select the correct map package first.
+Supported: common NSIS map installers and single-map-folder ZIP, RAR or 7Z
+packages up to 8 GB on local NTFS drives. Keep the 7zip folder next to the
+launcher. No downloaded EXE is run. Check each map's requirements.
+To keep the file instead, choose Download, then Save as... and a new local
+filename. Show in folder reveals it. Use Cancel to stop a transfer.
+If MediaFire needs browser verification, complete the download in your browser.
+Leave the Install window open. Summoning Key checks new files with the expected
+name in Windows Downloads against the MediaFire file ID. It installs a match
+and removes the matching EXE after success. If your browser saves elsewhere,
+renames the package or omits its origin, click Use downloaded file... to
+select it yourself. Manually selected files are kept. Open MediaFire takes
+you directly to the selected mirror. Release page opens the author's page.
+Zombies World Records opens a leaderboard, not an installer.
+Matching titles are grouped; compare versions and requirements before use.
+Show installed goes back to your library and selects the matching map.
+
+Search works offline. Browse maps checks all four sites in the background
+on opening and while it stays open. Sites updated in the last 30 minutes
+are skipped. Update listings (F5 inside Browse maps) checks the selected
+site or All sources immediately. If a site fails, its saved listings remain
+available. You can stop an update or keep browsing. Previews
+need a cached image or internet access and may be unavailable for older maps.
+Search terms stay local. Directory updates and previews contact the public
+sites and their image hosts. Downloads contact the chosen file host.
+
+RELEASE SOURCES AND GALLERY
+The Community filter includes all non-stock maps. The library shows the
+release site and published name separately from the launch ID and location.
+Use Map details > View release to open the matched page. Install records
+the chosen listing in summoning-key-source.txt alongside the map. Previous
+URL-only receipts still work. A local-only choice or an unmatched release
+is labelled Local map. Leaderboards are not treated as downloads.
+For external installations, Summoning Key watches both mod folders,
 rescans after file changes settle and retries incomplete archives. If one new
 map is visible under the current filters, it selects that map. F5 can also rescan.
 Playable entries in a package's arena files take priority over filename guesses,
 so support rooms stay out of the list without removing their files. The launcher
-never downloads or runs installers. While WaW is open, rescans are deferred.
+never runs installers. While WaW is open, rescans are deferred.
 The bundled WaW release catalog is matched locally against titles, folders
 and map IDs. Summoning Key checks recent UGX release pages, fetches matched posts
 and caches supported author images and video thumbnails. The app sends no
 local map list, files or profile data. It checks local loading screens, level
 shots and menu art by map name, then shared artwork for single-map packages.
 Supported UGX image links include direct images and forum-proxied screenshots.
-If the title or preview is missing or wrong, use UGX details to select a
+If the title or preview is missing or wrong, use Map details to select a
 release, paste its first-page URL and click Look up, or use local details
 only. Click Save. Deleted or inaccessible images cannot be retrieved.
 Click a banner for the full image. Use the arrows or the left and right keys
 to browse. Escape closes the viewer. Artwork is read offline from
-%LOCALAPPDATA%\DeadAir\Gallery. Built-in illustrations cover missing images.
+%LOCALAPPDATA%\SummoningKey\Gallery. Built-in illustrations cover missing images.
 Kino screenshots: smasher248's UGX release, original post:
 https://www.ugx-mods.com/forum/map-releases/29/kino-rezurrection-1-06-may-26/8435/
 The four originals use their loading screens and selection art directly
@@ -147,11 +277,11 @@ from your local game archives when available. No Python install is required.
 Game folder overrides discovery for this app only, not Steam's installation
 path. Choose the Steam library folder for the game itself, specifically the one
 containing CoDWaW.exe, main and zone, not the mods directory. The game folder
-override is %LOCALAPPDATA%\DeadAir\game-path.txt. Remove it to return to
-automatic detection. Summoning Key leaves the Steam installation and UGX untouched.
+override is %LOCALAPPDATA%\SummoningKey\game-path.txt. Remove it to return to
+automatic detection. Choosing a folder does not move or reinstall the game.
 
 OPTIONAL PERFORMANCE TUNING (T4M R49 with DXVK)
-No graphics settings are installed automatically. If the game runs poorly:
+Summoning Key does not install a DXVK configuration. If the game runs poorly:
 1. Quit WaW. In Steam, right-click World at War > Manage > Browse local files.
 2. Open CoDWaW_d3d9.log and find the active "Device :" line. If it names
    integrated graphics instead of the dedicated GPU, back up dxvk.conf.
@@ -179,8 +309,8 @@ No graphics settings are installed automatically. If the game runs poorly:
 REMOVAL
 Quit WaW first, let the launcher finish cleanup, then close the launcher.
 Delete the extracted launcher folder. Leave your maps and profiles alone.
-Optional: remove the DeadAir settings folder and deadair_camera helper only
-if you no longer use them. Other maps may still require T4M. To revert T4M,
+Optional: remove the SummoningKey settings folder and the
+summoning_key_camera helper only if you no longer use them. Other maps may still require T4M. To revert T4M,
 follow its own instructions and restore your game backup.
 
 Source, build instructions and troubleshooting:

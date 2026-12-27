@@ -1,8 +1,10 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Management;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace SummoningKey
@@ -10,19 +12,26 @@ namespace SummoningKey
     internal static class SoloQuit
     {
         static readonly byte[] Menu=FieldOfView.Resource("solo_quit.ff");
+        // Shipped before the account screen could start the map. An interrupted
+        // session may have left one behind; it must not count as the mod's own file.
+        const int EarlierLength=1824;
+        const string EarlierHash="40F196EE4C0F06C6E487D7077AF8D82746ED4CC88623259995DD591B93F50DA6";
 
-        internal static string Prepare(Entry map,PlayMode mode)
+        internal static string Prepare(Library library,Entry map,PlayMode mode)
         {
-            if(!map.Community) return null;
-            string path=Path.Combine(map.Folder,"mod_ex.ff");
+            // Original maps have no mod folder of their own, so they use the camera helper's.
+            string folder=map.Stock?Path.Combine(library.LocalMods,FieldOfView.Mod):map.Folder;
+            string path=Path.Combine(folder,"mod_ex.ff");
             if(mode!=PlayMode.Solo)
             {
                 Remove(path);
                 return null;
             }
+            if(!Directory.Exists(folder)) return null;
+            if(IsEarlier(path)) File.Delete(path);
             if(File.Exists(path))
                 return IsOurs(path)?path:null;
-            string temp=Path.Combine(map.Folder,Path.GetRandomFileName());
+            string temp=Path.Combine(folder,Path.GetRandomFileName());
             try
             {
                 using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write))
@@ -38,9 +47,16 @@ namespace SummoningKey
             return new FileInfo(path).Length==Menu.Length && File.ReadAllBytes(path).SequenceEqual(Menu);
         }
 
+        static bool IsEarlier(string path)
+        {
+            if(!File.Exists(path) || new FileInfo(path).Length!=EarlierLength) return false;
+            using(var sha=SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(path))).Replace("-","")==EarlierHash;
+        }
+
         internal static void Remove(string path)
         {
-            if(path!=null && File.Exists(path) && IsOurs(path)) File.Delete(path);
+            if(path!=null && File.Exists(path) && (IsOurs(path) || IsEarlier(path))) File.Delete(path);
         }
     }
 
@@ -133,11 +149,11 @@ namespace SummoningKey
         {
             if(!Identified)
             {
-                if (line.IndexOf("deadair_launch",StringComparison.OrdinalIgnoreCase)>=0)
+                if (line.IndexOf("sk_launch",StringComparison.OrdinalIgnoreCase)>=0)
                 {
                     string marker=line.Trim();
-                    Identified=marker=="dvar set deadair_launch "+launchTag ||
-                        marker=="deadair_launch \""+launchTag+"\"";
+                    Identified=marker=="dvar set sk_launch "+launchTag ||
+                        marker=="sk_launch \""+launchTag+"\"";
                 }
                 return;
             }
@@ -171,12 +187,19 @@ namespace SummoningKey
 
     internal sealed class GameSession : IDisposable
     {
+        internal readonly Entry Map;
+        internal readonly PlayMode Mode;
+        internal readonly string LaunchWarning;
+        internal readonly int PerkModels;
+        internal long Started {get{return new DateTimeOffset(requestedAt).ToUnixTimeSeconds();}}
         Process game;
         readonly MatchLog[] logs;
         MatchLog log;
         readonly string expectedExe, launchTag;
         readonly string quitMenu;
         readonly ModFov modFov;
+        readonly Action<string,bool> reportRecording;
+        SoloRecording recording;
         readonly DateTime requestedAt;
         long nextCheck;
         readonly Stopwatch clock=Stopwatch.StartNew();
@@ -189,30 +212,67 @@ namespace SummoningKey
         public bool Exited {get{return game!=null && game.HasExited;}}
         public int ExitCode {get{return game.ExitCode;}}
 
-        internal GameSession(Library library,Entry map,PlayMode mode,LanOptions lan,int fov)
+        internal GameSession(Library library,Entry map,PlayMode mode,LanOptions lan,int fov,Action<string,bool> record=null)
         {
-            var info=library.StartInfo(map,mode,lan,fov);
+            string display=null;
+            try {display=SteamPlayer.Current(library.Steam);}
+            catch(Exception ex)
+            {
+                if(!(ex is IOException || ex is UnauthorizedAccessException || ex is System.Security.SecurityException)) throw;
+                LaunchWarning="Could not read the Steam display name. Using the WaW profile name.";
+            }
+            var info=library.StartInfo(map,mode,lan,fov,display);
+            if(LaunchWarning==null && SteamPlayer.ForGame(display)==null)
+                LaunchWarning="Steam display name unavailable. Using the WaW profile name.";
+            Map=map;
+            Mode=mode;
             expectedExe=Path.Combine(library.Game,"CoDWaW.exe");
+            if(mode==PlayMode.Solo && record!=null)
+            {
+                ObsStudio.CheckInstall();
+                SoloState.CheckBuild(expectedExe);
+                reportRecording=record;
+            }
             // Steam hands the request to its existing client. Never treat steam.exe as the game.
             launchTag=Guid.NewGuid().ToString("N");
             if(mode==PlayMode.Solo && map.TrackSoloExit)
             {
-                if(map.Stock && fov!=FieldOfView.Min) FieldOfView.EnsureCamera(library.LocalMods,map.Id);
+                if(library.UsesHelper(map,fov)) FieldOfView.EnsureCamera(library.LocalMods,map.Id);
                 logs=CreateLogs(library,map,launchTag,fov);
             }
-            if(map.Community && mode==PlayMode.Solo) modFov=new ModFov(library.Home,fov,map.SpawnFov);
-            quitMenu=SoloQuit.Prepare(map,mode);
-            if(quitMenu!=null) info.Arguments+=" +set deadair_quit 1";
-            info.Arguments+=" +set deadair_launch "+launchTag;
-            requestedAt=DateTime.UtcNow;
+            if(!map.Stock || mode!=PlayMode.Solo || library.UsesHelper(map,fov)) quitMenu=SoloQuit.Prepare(library,map,mode);
+            if(quitMenu!=null) info.Arguments+=" +set sk_quit 1";
+            info.Arguments+=" +set sk_launch "+launchTag;
             try
             {
+                if(mode==PlayMode.Solo)
+                {
+                    try {PerkModels=PerkVisibility.Prepare(map);}
+                    catch(Exception ex)
+                    {
+                        if(!(ex is InvalidDataException || ex is UnauthorizedAccessException || ex is IOException)) throw;
+                        // A cosmetic adjustment must not prevent an otherwise playable map
+                        // from starting. Never proceed if an original could not be restored.
+                        PerkVisibility.Restore(map);
+                        LaunchWarning="Perk visibility not applied: "+ex.Message;
+                    }
+                }
+                else PerkVisibility.Restore(map);
+                // Leave stock, LAN and unsupported fastfiles intact. T4M Enhanced
+                // can still push rigid model cutoffs farther out on this client.
+                bool extendRigid=PerkModels==0 && library.SupportsLodBias;
+                bool adjustView=mode==PlayMode.Solo && library.ScalesView(map);
+                if(extendRigid) info.Arguments+=" +set r_lodBiasRigid "+ModFov.RigidBias;
+                if(adjustView || extendRigid)
+                    modFov=new ModFov(library.Home,adjustView?(int?)fov:null,map.SpawnFov,extendRigid);
+                clock.Restart();
+                requestedAt=DateTime.UtcNow;
                 using (Process request=Process.Start(info))
                     if(request==null) throw new InvalidOperationException("Windows could not start Steam.");
             }
             catch
             {
-                SoloQuit.Remove(quitMenu);
+                RemoveHelpers();
                 throw;
             }
         }
@@ -253,6 +313,8 @@ namespace SummoningKey
                         if(result.Count==1 && !p.HasExited) game=p;
                     }
                 }
+                // The process list can include the game before its modules are readable. Try again next poll.
+                catch (Win32Exception) {}
                 catch (InvalidOperationException) { if(!p.HasExited) throw; }
                 catch (ManagementException ex) {throw new InvalidOperationException("Cannot track the Steam game: "+ex.Message,ex);}
                 finally { if(game!=p) p.Dispose(); }
@@ -267,16 +329,31 @@ namespace SummoningKey
         void Cleanup()
         {
             try {if(modFov!=null) modFov.Restore();}
-            finally
-            {
-                if(quitMenu!=null) ReturnToManager=true;
-                SoloQuit.Remove(quitMenu);
-            }
+            finally {RemoveHelpers();}
+        }
+        void RemoveHelpers()
+        {
+            if(quitMenu!=null) ReturnToManager=true;
+            try {SoloQuit.Remove(quitMenu);}
+            finally {if(PerkModels>0) PerkVisibility.Restore(Map);}
         }
 
         internal void Poll()
         {
-            if(WaitingForSteam) {FindGame();return;}
+            if(WaitingForSteam)
+            {
+                FindGame();
+                if(game!=null && reportRecording!=null && !game.HasExited)
+                {
+                    try {recording=new SoloRecording(game,Map.Id,reportRecording);}
+                    catch(Exception ex)
+                    {
+                        if(!(ex is Win32Exception || ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException)) throw;
+                        reportRecording("OBS could not start: "+ex.Message,true);
+                    }
+                }
+                return;
+            }
             if(logs==null || Exited) return;
             if(Recovered) return;
             bool returned;
@@ -333,6 +410,10 @@ namespace SummoningKey
                 throw new InvalidOperationException("No WaW window was available to close. Please close it manually.");
         }
 
-        public void Dispose(){if(game!=null)game.Dispose();}
+        public void Dispose()
+        {
+            if(recording!=null) recording.Dispose();
+            if(game!=null) game.Dispose();
+        }
     }
 }

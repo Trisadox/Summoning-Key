@@ -13,8 +13,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Summoning Key")]
 [assembly: AssemblyProduct("Summoning Key")]
 [assembly: AssemblyDescription("World at War Zombies map manager")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace SummoningKey
 {
@@ -112,8 +112,18 @@ namespace SummoningKey
         readonly Timer rescan=new Timer {Interval=1400};
         readonly List<FileSystemWatcher> watchers=new List<FileSystemWatcher>();
         readonly System.Threading.CancellationTokenSource closing=new System.Threading.CancellationTokenSource();
-        readonly ActionButton refresh,settings,folder,copy,menu,play,folders,coop,details;
-        bool syncing,pendingSync;
+        readonly ActionButton refresh,settings,folder,copy,menu,play,folders,coop,details,discord,browse;
+        readonly string discordFile;
+        readonly CheckBox record;
+        readonly string recordFile;
+        string recordingStatus="";
+        bool recordingError;
+        readonly long opened=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        readonly Dictionary<string,string> covers=new Dictionary<string,string>();
+        PublicArtwork publicArtwork;
+        string discordId="";
+        DiscordPresence presence;
+        bool syncing,pendingSync,preparing;
         int scanRetries;
         DateTime lastIndex;
         Font small,normal,strong,kicker,mono,headline,logo,large,faceTitle;
@@ -143,6 +153,7 @@ namespace SummoningKey
         internal Manager(Library lib)
         {
             library=lib;
+            discordFile=Path.Combine(lib.Data,"discord-app-id.txt");
             Text=Application.ProductName+"  /  World at War Zombies";
             BackColor=Theme.Background;
             ForeColor=Theme.Light;
@@ -189,7 +200,7 @@ namespace SummoningKey
             for (int i=0;i<3;i++)
             {
                 int index=i;
-                Filters[i]=Add(new[]{"All","Custom","Originals"}[i],delegate{filter=index;FilterMaps();});
+                Filters[i]=Add(new[]{"All","Community","Originals"}[i],delegate{filter=index;FilterMaps();});
             }
             List.IntegralHeight=false;List.BorderStyle=BorderStyle.None;
             List.DrawMode=DrawMode.OwnerDrawFixed;List.ItemHeight=S(73);
@@ -211,14 +222,52 @@ namespace SummoningKey
             }
             Fov.Changed+=delegate{saveTimer.Stop();saveTimer.Start();Invalidate();};
             saveTimer.Tick+=delegate{SaveFov();};
-            FormClosing+=delegate{if(saveTimer.Enabled) SaveFov();};
+            FormClosing+=delegate(object sender,FormClosingEventArgs e){
+                if(e.CloseReason==CloseReason.UserClosing && (preparing || (session!=null && session.PerkModels>0)))
+                {
+                    e.Cancel=true;
+                    Notice("Close WaW first so Summoning Key can restore the original map files.",true);
+                    return;
+                }
+                if(saveTimer.Enabled) SaveFov();
+            };
             tips.SetToolTip(Fov,"Solo FOV: drag or use the arrow keys. Home = 65, End = 120. Applies on the next launch.");
             refresh=Add("Refresh",delegate{Reload(true);});
+            browse=Add("Browse maps",delegate{BrowseMaps();});
+            tips.SetToolTip(browse,"Search online map releases and world records (Ctrl+B).");
+            recordFile=Path.Combine(lib.Data,"record-solo.txt");
+            record=new CheckBox{Text="Record solo",AccessibleName="Record solo with OBS Studio",Font=strong,
+                ForeColor=Theme.Light,BackColor=Theme.Panel,Checked=File.Exists(recordFile)};
+            record.Click+=delegate{
+                try
+                {
+                    if(record.Checked)
+                    {
+                        ObsStudio.CheckInstall();
+                        Directory.CreateDirectory(lib.Data);
+                        Directory.CreateDirectory(ObsStudio.Folder);
+                        File.WriteAllText(recordFile,"on");
+                    }
+                    else File.Delete(recordFile);
+                    recordingStatus="";recordingError=false;
+                    Notice(record.Checked?"OBS  /  1440p60 AV1, game audio only  /  "+ObsStudio.Folder:"Solo recording off.",false);
+                }
+                catch(Exception ex)
+                {
+                    if(!(ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException)) throw;
+                    record.Checked=File.Exists(recordFile);
+                    Problem(ex.Message);
+                }
+            };
+            Controls.Add(record);
+            tips.SetToolTip(record,"OBS Studio: 1440p60 AV1, game audio only. Pause skips menus. Restart creates a new file. Map folders opens recordings.");
+            discord=Add("Discord",delegate{DiscordSetup();});
+            tips.SetToolTip(discord,"Configure Discord Rich Presence");
             settings=Add("Game folder",delegate{ChooseGame();});
             folders=Add("Map folders",delegate{LocationsMenu().Show(folders,0,folders.Height);});
             folder=Add("Open folder",delegate{if(Selected!=null) OpenFolder(Selected.Folder);});
-            details=Add("UGX details",delegate{EditRelease();});
-            tips.SetToolTip(details,"Choose a UGX release or adjust this map's base FOV.");
+            details=Add("Map details",delegate{EditRelease();});
+            tips.SetToolTip(details,"View the release, choose a UGX match or adjust this map's base FOV.");
             copy=Add("Copy command",delegate{CopyMap();});
             menu=Add("Open menu",delegate{Launch(PlayMode.Menu);});
             coop=Add("Co-op",delegate{ShowCoop();});
@@ -234,10 +283,11 @@ namespace SummoningKey
             Resize+=delegate{Arrange();};
             KeyDown+=delegate(object s,KeyEventArgs e){
                 if(e.KeyCode==Keys.F5){Reload(true);e.SuppressKeyPress=true;}
+                if(e.Control && e.KeyCode==Keys.B){BrowseMaps();e.SuppressKeyPress=true;}
                 if(e.Control && e.KeyCode==Keys.F){Search.Focus();Search.SelectAll();e.SuppressKeyPress=true;}
             };
             rescan.Tick+=delegate{
-                if(session!=null || !Enabled || GameRunning()) return;
+                if(session!=null || (!Enabled && !OwnedForms.OfType<MapBrowser>().Any()) || GameRunning()) return;
                 rescan.Stop();
                 var before=new HashSet<string>(library.Maps.Where(m=>m.Issue==null).Select(m=>m.Folder+"\\"+m.Id),StringComparer.OrdinalIgnoreCase);
                 Reload(false);
@@ -250,9 +300,183 @@ namespace SummoningKey
                 }
                 else if(added.Length>1) Notice("Installed "+added.Length+" maps.",false);
             };
-            Shown+=delegate{OfferBundle();List.Focus();WatchFolders();SyncReleases(false);};
+            Shown+=delegate{RemoveCamera();RecoverPerks();OfferBundle();List.Focus();WatchFolders();StartDiscord();SyncReleases(false);};
             Reload(false);
             if(loadWarning!=null) Notice(loadWarning,true);
+        }
+        internal DiscordPresence.Activity CurrentActivity()
+        {
+            var map=session==null?Selected:session.Map;
+            string cover=null;
+            if(map!=null && map.ReleaseInfo!=null && map.ReleaseInfo.Source==Listing.Zm)
+                covers.TryGetValue(map.ReleaseInfo.ArtKey,out cover);
+            if(cover==null && map!=null && map.Topic!=null) covers.TryGetValue(map.Topic.Key,out cover);
+            if(map!=null)
+            {
+                if(publicArtwork==null)
+                {
+                    try {publicArtwork=new PublicArtwork(library.Listings??MapIndex.Load(library));}
+                    catch(Exception ex)
+                    {
+                        if(!(ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)) throw;
+                        publicArtwork=new PublicArtwork(Enumerable.Empty<Listing>());
+                        Notice("Cannot read Discord map artwork: "+ex.Message,true);
+                    }
+                }
+                cover=publicArtwork.Resolve(map,cover);
+            }
+            return DiscordPresence.Describe(map,session==null?(PlayMode?)null:session.Mode,
+                session!=null && session.WaitingForSteam,session==null?opened:session.Started,cover);
+        }
+        void StartDiscord()
+        {
+            try
+            {
+                string id=File.Exists(discordFile)?File.ReadAllText(discordFile).Trim():"";
+                if(id.Length>0 && !DiscordPresence.ValidId(id))
+                    throw new InvalidDataException("Check the Application ID under Discord.");
+                SetDiscord(id);
+            }
+            catch(Exception ex)
+            {
+                if(!(ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)) throw;
+                Notice("Discord is off. "+ex.Message,true);
+            }
+        }
+        void SetDiscord(string id)
+        {
+            if(presence!=null) presence.Dispose();
+            discordId=id;
+            presence=id.Length==0?null:new DiscordPresence(id,CurrentActivity());
+            discord.Chosen=presence!=null;
+            discord.Invalidate();
+        }
+        void DiscordSetup()
+        {
+            using(var form=new Form {Text=Application.ProductName+"  /  Discord",Icon=Icon,Font=normal,
+                FormBorderStyle=FormBorderStyle.FixedDialog,StartPosition=FormStartPosition.CenterParent,
+                ClientSize=R(0,0,554,408).Size,BackColor=Theme.Panel,ForeColor=Theme.Light,
+                MaximizeBox=false,MinimizeBox=false,ShowInTaskbar=false,AutoScaleMode=AutoScaleMode.None})
+            using(var monitor=new Timer {Interval=500})
+            using(var lifetime=new System.Threading.CancellationTokenSource())
+            {
+                var connection=new Label{Bounds=R(24,54,506,26)};
+                var picture=new PictureBox{Image=emblem,SizeMode=PictureBoxSizeMode.Zoom,Bounds=R(24,86,138,78),AccessibleName="Discord map artwork"};
+                var preview=new Label{Bounds=R(178,117,352,25),Font=strong,AutoEllipsis=true,UseMnemonic=false};
+                var mode=new Label{Bounds=R(178,144,352,25),Font=small,ForeColor=Theme.Muted};
+                string shown=null;
+                var token=lifetime.Token;
+                EventHandler update=async delegate{
+                    connection.Text=presence==null?"Sharing is off":presence.Status;
+                    connection.ForeColor=presence==null?Theme.Muted:presence.Connected?Theme.Good:Theme.Accent;
+                    var activity=CurrentActivity();
+                    preview.Text=activity.details;
+                    mode.Text=activity.state;
+                    string url=presence==null?null:activity.Image;
+                    if(shown==url) return;
+                    shown=url;
+                    if(picture.Image!=emblem) picture.Image.Dispose();
+                    picture.Image=emblem;
+                    if(url==null || url==DiscordPresence.Logo) return;
+                    try
+                    {
+                        var photo=await Task.Run(()=>Gallery.Preview(UgxCatalog.Download(url,6000000,token,true)),token);
+                        if(token.IsCancellationRequested || shown!=url) photo.Dispose();
+                        else picture.Image=photo;
+                    }
+                    catch(Exception ex)
+                    {
+                        if(token.IsCancellationRequested || shown!=url) return;
+                        if(!(ex is IOException || ex is WebException || ex is InvalidDataException)) throw;
+                        Notice("Discord artwork preview unavailable: "+ex.Message,true);
+                    }
+                };
+                form.Shown+=update;
+                monitor.Tick+=update;
+                monitor.Start();
+                var custom=new CheckBox{Text="Use a different Discord application ID",Font=small,Bounds=R(24,249,506,26),
+                    Checked=discordId.Length>0 && discordId!=DiscordPresence.ApplicationId};
+                var id=new TextBox{Text=custom.Checked?discordId:"",AccessibleName="Discord Application ID",Bounds=R(24,281,506,32),
+                    Visible=custom.Checked,
+                    BackColor=Theme.Background,ForeColor=Theme.Light,Font=mono,BorderStyle=BorderStyle.FixedSingle};
+                var off=new ActionButton{Text="Turn off",Bounds=R(24,344,112,40),Enabled=presence!=null || File.Exists(discordFile)};
+                var cancel=new ActionButton{Text="Done",Bounds=R(276,344,104,40),DialogResult=DialogResult.Cancel};
+                var save=new ActionButton{Bounds=R(394,344,136,40),Chosen=true};
+                Func<string> selectedId=()=>custom.Checked?id.Text.Trim():DiscordPresence.ApplicationId;
+                EventHandler refreshButtons=delegate{
+                    id.Visible=custom.Checked;
+                    save.Text=presence==null?"Enable":"Save";
+                    save.Enabled=selectedId().Length!=0 && selectedId()!=discordId;
+                };
+                custom.CheckedChanged+=refreshButtons;id.TextChanged+=refreshButtons;
+                refreshButtons(null,EventArgs.Empty);
+                EventHandler apply=delegate(object sender,EventArgs e){
+                    string value=sender==off?"":selectedId();
+                    if(sender!=off && !DiscordPresence.ValidId(value))
+                    {
+                        MessageBox.Show(form,"Paste the numeric Application ID from General Information. Do not use a token or client secret.","Discord");
+                        id.Focus();return;
+                    }
+                    try
+                    {
+                        if(value.Length==0) File.Delete(discordFile);
+                        else
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(discordFile));
+                            File.WriteAllText(discordFile,value);
+                        }
+                        SetDiscord(value);
+                        if(presence!=null) SyncReleases(false);
+                        else {custom.Checked=false;id.Clear();}
+                        off.Enabled=presence!=null;
+                        refreshButtons(null,EventArgs.Empty);
+                        update(null,EventArgs.Empty);
+                    }
+                    catch(Exception ex)
+                    {
+                        if(!(ex is IOException || ex is UnauthorizedAccessException)) throw;
+                        MessageBox.Show(form,"Cannot save Discord settings: "+ex.Message,"Discord");
+                    }
+                };
+                save.Click+=apply;off.Click+=apply;
+                form.Controls.AddRange(new Control[]{
+                    new Label{Text="Discord Rich Presence",Font=faceTitle,Bounds=R(24,18,506,32)},connection,
+                    picture,new Label{Text="PLAYING SUMMONING KEY",Font=kicker,ForeColor=Theme.Accent,Bounds=R(178,91,352,22)},preview,mode,
+                    new Label{Text="Share your map, mode, elapsed time and public artwork. Keep Discord desktop open with activity sharing enabled. No signup or bot needed.",Bounds=R(24,186,506,60)},
+                    custom,id,new Label{Text="Optional: public ID only. Never enter a token or secret.",Font=small,ForeColor=Theme.Muted,Bounds=R(24,314,506,22)},
+                    off,cancel,save});
+                form.AcceptButton=save;form.CancelButton=cancel;
+                form.ShowDialog(this);
+                monitor.Stop();
+                lifetime.Cancel();
+                if(picture.Image!=emblem) picture.Image.Dispose();
+            }
+        }
+        void BrowseMaps()
+        {
+            try
+            {
+                if(session==null && !GameRunning()) Reload(false);
+                using(var browser=new MapBrowser(library,scale,delegate{Reload(false);},session==null))
+                {
+                    browser.ListingsUpdated+=delegate(List<Listing> rows){
+                        library.ApplyListings(rows);
+                        publicArtwork=new PublicArtwork(rows);
+                        FilterMaps();
+                    };
+                    if(browser.ShowDialog(this)!=DialogResult.OK || browser.Chosen==null) return;
+                    filter=0;
+                    Search.Clear();
+                    FilterMaps();
+                    List.SelectedItem=browser.Chosen;
+                    List.Focus();
+                }
+            }
+            catch(Exception ex)
+            {
+                if(!(ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)) throw;
+                Problem("Cannot open the map catalog: "+ex.Message);
+            }
         }
         void SaveFov()
         {
@@ -268,6 +492,9 @@ namespace SummoningKey
         {
             if (WindowState==FormWindowState.Minimized) return;
             int w=W,h=H;
+            browse.Bounds=R(338,19,122,36);
+            record.Bounds=R(474,19,132,36);
+            discord.Bounds=R(w-346,19,94,36);
             refresh.Bounds=R(w-242,19,92,36);
             settings.Bounds=R(w-140,19,116,36);
             Search.SetBounds(S(56),S(148),S(248),Search.PreferredHeight);
@@ -291,6 +518,7 @@ namespace SummoningKey
         void Reload(bool notify)
         {
             library.Scan();
+            if(notify) publicArtwork=null;
             if(library.Game!=null && artworkGame!=library.Game)
             {
                 artworkGame=library.Game;
@@ -313,14 +541,53 @@ namespace SummoningKey
             foreach(var map in library.Maps.Where(m=>m.Community && m.Issue==null)) BindArt(map);
             tips.SetToolTip(settings,library.Game??"Locate your World at War game files");
             FilterMaps();
+            foreach(var browser in OwnedForms.OfType<MapBrowser>()) browser.Reload();
             if(notify && library.Warnings.Count==0 && library.SetupIssue==null)
                 Notice("Library refreshed. "+library.Maps.Count+" maps found.",false);
             if(Visible) {WatchFolders();SyncReleases(notify);}
         }
         void BindArt(Entry map)
         {
-            if(map.Cover=="kino" && art["kino"].Length>1) return;
+            var listing=map.ReleaseInfo;
+            if(listing!=null && listing.Source!=Listing.Ugx && !map.MultiMap)
+            {
+                var releaseKey=listing.ArtKey;
+                if(!art.ContainsKey(releaseKey))
+                {
+                    try
+                    {
+                        var images=Gallery.LoadPictures(library.GalleryPath,releaseKey);
+                        if(images.Length>0) art[releaseKey]=images;
+                        string link=Path.Combine(library.GalleryPath,releaseKey+"-cover.txt");
+                        if(listing.Source==Listing.Zm && File.Exists(link))
+                        {
+                            string url=File.ReadAllText(link);
+                            if(UgxCatalog.PublicCover(url)) covers[releaseKey]=url;
+                        }
+                    }
+                    catch(Exception ex)
+                    {
+                        if(!(ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)) throw;
+                        library.Warnings.Add(map.Title+" artwork: "+ex.Message);
+                    }
+                }
+                if(art.ContainsKey(releaseKey) && map.Topic==null){map.Cover=releaseKey;return;}
+            }
             string key=map.Topic==null?null:map.Topic.Key;
+            if(key!=null && !covers.ContainsKey(key))
+            {
+                try
+                {
+                    string url=library.Catalog.ReadCover(map.Topic);
+                    if(url!=null) covers[key]=url;
+                }
+                catch(Exception ex)
+                {
+                    if(!(ex is IOException || ex is UnauthorizedAccessException)) throw;
+                    library.Warnings.Add(map.Mod+" Discord cover: "+ex.Message);
+                }
+            }
+            if(map.Cover=="kino" && art["kino"].Length>1) return;
             if(key!=null && !art.ContainsKey(key))
             {
                 try
@@ -391,10 +658,24 @@ namespace SummoningKey
         {
             if(IsDisposed || String.Equals(Path.GetFileName(e.Name),"mod_ex.ff",StringComparison.OrdinalIgnoreCase)) return;
             string ext=Path.GetExtension(e.Name).ToLowerInvariant();
-            if(ext!=".ff" && ext!=".iwd" && ext!=".arena" &&
+            if(ext!=".ff" && ext!=".iwd" && ext!=".arena" && !String.Equals(Path.GetFileName(e.Name),MapInstaller.Receipt,StringComparison.OrdinalIgnoreCase) &&
                 (e.Name.Contains("\\") || e.ChangeType==WatcherChangeTypes.Changed)) return;
             scanRetries=0;
             rescan.Stop();rescan.Start();
+        }
+        void FetchReleaseCover(Listing listing,System.Threading.CancellationToken token)
+        {
+            string url=listing.Source==Listing.Zm?MapIndex.ZmCover(listing,token):listing.Image;
+            if(!MapIndex.PublicPhoto(url) && !UgxCatalog.PublicCover(url)) return;
+            var bytes=UgxCatalog.Download(url,6000000,token,true);
+            using(var image=Gallery.Preview(bytes))
+            {
+                token.ThrowIfCancellationRequested();
+                Directory.CreateDirectory(library.GalleryPath);
+                string path=Path.Combine(library.GalleryPath,listing.ArtKey);
+                image.Save(path+"-0.jpg",System.Drawing.Imaging.ImageFormat.Jpeg);
+                if(listing.Source==Listing.Zm) File.WriteAllText(path+"-cover.txt",url);
+            }
         }
         async void SyncReleases(bool refreshIndex)
         {
@@ -404,7 +685,20 @@ namespace SummoningKey
             syncing=true;
             try
             {
-                if(refreshIndex || (DateTime.UtcNow-lastIndex).TotalHours>=12)
+                var missing=library.Maps.Where(m=>m.ReleaseInfo!=null && m.ReleaseInfo.Source!=Listing.Ugx &&
+                    m.Topic==null && !m.MultiMap && !art.ContainsKey(m.ReleaseInfo.ArtKey)).Select(m=>m.ReleaseInfo).Distinct().ToArray();
+                foreach(var listing in missing)
+                {
+                    try
+                    {
+                        await Task.Run(()=>FetchReleaseCover(listing,token),token);
+                        if(token.IsCancellationRequested) return;
+                        foreach(var map in library.Maps.Where(m=>m.SourceUrl==listing.Url)) BindArt(map);
+                        List.Invalidate();UpdateSelection();
+                    }
+                    catch(Exception ex){ReportSyncError(ex,token,listing.Source);}
+                }
+                if(refreshIndex || ((DateTime.UtcNow-lastIndex).TotalHours>=12 && MapIndex.Stale(library,Listing.Ugx)))
                 {
                     lastIndex=DateTime.UtcNow;
                     try
@@ -418,20 +712,26 @@ namespace SummoningKey
                             library.Catalog.Apply(m);
                             if(m.Topic!=null) BindArt(m);
                         }
-                        if(newlyMatched.Any(m=>m.Topic!=null)) FilterMaps();
+                        if(newlyMatched.Any(m=>m.Topic!=null))
+                        {
+                            library.ApplyListings(MapIndex.Load(library));
+                            FilterMaps();
+                        }
                     }
                     catch(Exception ex){ReportSyncError(ex,token);}
                 }
-                var missing=library.Maps.Where(m=>m.Topic!=null && !art.ContainsKey(m.Topic.Key) &&
-                    !(m.Cover=="kino" && art["kino"].Length>1)).Select(m=>m.Topic).Distinct().ToArray();
-                foreach(var topic in missing)
+                var releases=library.Maps.Where(m=>m.Topic!=null).Select(m=>m.Topic).Distinct().ToArray();
+                foreach(var topic in releases)
                 {
                     if(token.IsCancellationRequested) return;
+                    bool cached=art.ContainsKey(topic.Key) || (topic.Key=="ugx-8435" && art["kino"].Length>1);
+                    if(cached && (presence==null || covers.ContainsKey(topic.Key))) continue;
                     try
                     {
-                        int count=await Task.Run(()=>library.Catalog.Fetch(topic,token),token);
+                        int count=await Task.Run(()=>library.Catalog.Fetch(topic,token,cached),token);
                         if(token.IsCancellationRequested) return;
                         if(count==0) continue;
+                        covers.Remove(topic.Key);
                         foreach(var m in library.Maps.Where(x=>x.Topic!=null && x.Topic.Key==topic.Key))
                             BindArt(m);
                         List.Invalidate();UpdateSelection();
@@ -445,25 +745,25 @@ namespace SummoningKey
                 if(pendingSync && !token.IsCancellationRequested){pendingSync=false;SyncReleases(false);}
             }
         }
-        void ReportSyncError(Exception ex,System.Threading.CancellationToken token)
+        void ReportSyncError(Exception ex,System.Threading.CancellationToken token,string source="UGX")
         {
             if(token.IsCancellationRequested) return;
             if(!(ex is WebException || ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException ||
                 ex is System.Runtime.InteropServices.ExternalException || ex is ArgumentException)) throw ex;
-            library.Warnings.Add("UGX: "+ex.Message);
-            Notice("UGX unavailable. Using local map details. F5 retries.",true);
+            library.Warnings.Add(source+": "+ex.Message);
+            Notice(source+" unavailable. Using local artwork. F5 retries.",true);
         }
         void EditRelease()
         {
             var map=Selected;
             if(map==null || !map.Community || map.Issue!=null) return;
-            using(var form=new Form {Text=Application.ProductName+"  /  UGX details  /  "+map.OriginalTitle,Icon=Icon,ClientSize=R(0,0,540,330).Size,
+            using(var form=new Form {Text=Application.ProductName+"  /  Map details  /  "+map.Title,Icon=Icon,ClientSize=R(0,0,540,330).Size,
                 FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,StartPosition=FormStartPosition.CenterParent,
                 BackColor=Theme.Panel,ForeColor=Theme.Light,Font=normal})
             {
                 var topic=new ComboBox {Bounds=R(22,51,496,32),DropDownStyle=ComboBoxStyle.DropDownList,
                     AutoCompleteSource=AutoCompleteSource.ListItems,AutoCompleteMode=AutoCompleteMode.SuggestAppend,AccessibleName="UGX release"};
-                topic.Items.Add("Automatic match");
+                topic.Items.Add(map.ReleaseInfo==null?"Automatic match":"Automatic match  /  "+map.SourceLabel+"  /  "+map.Title);
                 topic.Items.Add("Use local details only");
                 topic.Items.AddRange(library.Catalog.All.Cast<object>().ToArray());
                 topic.SelectedIndex=map.MatchChoice=="local"?1:map.MatchChoice=="auto" || map.Topic==null?0:Math.Max(0,topic.Items.IndexOf(map.Topic));
@@ -472,7 +772,11 @@ namespace SummoningKey
                 var angle=new NumericUpDown{Bounds=R(408,184,110,30),Minimum=50,Maximum=120,Value=map.SpawnFov,AccessibleName="Map base FOV"};
                 var save=new ActionButton {Text="Save",Bounds=R(398,267,120,40),Primary=true,DialogResult=DialogResult.OK};
                 var cancel=new ActionButton {Text="Cancel",Bounds=R(264,267,120,40),DialogResult=DialogResult.Cancel};
-                Func<Release> current=()=>topic.SelectedIndex==0?library.Catalog.Match(map):topic.SelectedItem as Release;
+                Func<string> current=()=>{
+                    if(topic.SelectedIndex==0) return map.SourceUrl;
+                    var selected=topic.SelectedItem as Release;
+                    return selected==null?null:selected.Url;
+                };
                 var open=new ActionButton {Text="View release",Bounds=R(22,267,150,40),Enabled=current()!=null};
                 topic.SelectedIndexChanged+=delegate{open.Enabled=current()!=null;};
                 addLink.Click+=async delegate{
@@ -496,10 +800,10 @@ namespace SummoningKey
                 };
                 open.Click+=delegate{
                     var release=current();
-                    if(release!=null) try {Process.Start(new ProcessStartInfo(release.Url){UseShellExecute=true});}
+                    if(release!=null) try {Process.Start(new ProcessStartInfo(release){UseShellExecute=true});}
                     catch(System.ComponentModel.Win32Exception ex){MessageBox.Show(form,ex.Message,Application.ProductName);}
                 };
-                form.Controls.AddRange(new Control[]{new Label{Text="UGX release   /   Type to find a title",Bounds=R(22,18,496,26)},
+                form.Controls.AddRange(new Control[]{new Label{Text="Release   /   Automatic source or manual UGX match",Bounds=R(22,18,496,26)},
                     topic,new Label{Text="Not listed? Paste the UGX release URL",Bounds=R(22,99,496,26)},link,addLink,
                     new Label{Text="Map's normal FOV before adjustment",Bounds=R(22,184,375,28)},angle,
                     new Label{Text="Only change this if the map overrides its spawn camera.",ForeColor=Theme.Muted,Bounds=R(22,220,496,36)},
@@ -525,7 +829,7 @@ namespace SummoningKey
             List.Items.Clear();
             foreach(var item in library.Maps)
                 if((filter==0 || (filter==2)==item.Stock) &&
-                    (item.Title+" "+item.Id+" "+item.Mod+" "+item.OriginalTitle).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0)
+                    (item.Title+" "+item.Id+" "+item.Mod+" "+item.OriginalTitle+" "+item.SourceLabel).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0)
                     List.Items.Add(item);
             var match=List.Items.Cast<Entry>().FirstOrDefault(m=>old!=null && m.Id==old.Id && m.Folder==old.Folder)
                 ??List.Items.Cast<Entry>().FirstOrDefault(m=>m.Cover=="backrooms");
@@ -536,11 +840,13 @@ namespace SummoningKey
         void UpdateSelection()
         {
             Entry m=Selected;
+            if(presence!=null) presence.Update(CurrentActivity());
             Banner.ShowMap(m,m==null?null:art[m.Cover]);
             play.Enabled=menu.Enabled=coop.Enabled=session==null && m!=null && m.Issue==null && library.SetupIssue==null;
             folder.Visible=copy.Visible=m!=null;
             details.Visible=m!=null && m.Community && m.Issue==null;
             details.Enabled=session==null;
+            record.Enabled=session==null;
             Fov.Visible=m!=null;
             copy.Enabled=m!=null && m.Issue==null;
             if(m!=null)tips.SetToolTip(folder,m.Folder);
@@ -589,6 +895,8 @@ namespace SummoningKey
                 locations.Items.Add(new ToolStripSeparator());
                 locations.Items.Add("Show scan warnings",null,delegate{Problem(String.Join("\n\n",library.Warnings.Take(10)));});
             }
+            if(Directory.Exists(ObsStudio.Folder))
+                locations.Items.Add("OBS recordings",null,delegate{OpenFolder(ObsStudio.Folder);});
             return locations;
         }
         void CopyMap()
@@ -596,6 +904,30 @@ namespace SummoningKey
             if(Selected==null || Selected.Issue!=null) return;
             try {Clipboard.SetText(Selected.Command);Notice("Copied: "+Selected.Command,false);}
             catch(System.Runtime.InteropServices.ExternalException e) {Problem(e.Message);}
+        }
+        void RemoveCamera()
+        {
+            if(GameRunning()) return;
+            try {EarlierName.RemoveCamera(library);}
+            catch(Exception ex)
+            {
+                // Tidying up only. The next start tries again.
+                if(!(ex is IOException) && !(ex is UnauthorizedAccessException)) throw;
+            }
+        }
+        void RecoverPerks()
+        {
+            if(GameRunning()) return;
+            foreach(var map in library.Maps.Where(m=>!m.Stock && m.Issue==null))
+            {
+                try {PerkVisibility.Restore(map);}
+                catch(Exception ex)
+                {
+                    if(!(ex is IOException || ex is UnauthorizedAccessException)) throw;
+                    library.Warnings.Add(map.Title+": "+ex.Message);
+                    Notice("Could not restore a map. See Map folders > Show scan warnings.",true);
+                }
+            }
         }
         void OfferBundle()
         {
@@ -607,7 +939,7 @@ namespace SummoningKey
             try {BackroomsBundle.Install(file,library.LocalMods);Reload(true);}
             catch(Exception ex){Problem(ex.Message);}
         }
-        static bool GameRunning()
+        internal static bool GameRunning()
         {
             var processes=Process.GetProcessesByName("CoDWaW");
             foreach(var p in processes) p.Dispose();
@@ -618,22 +950,52 @@ namespace SummoningKey
             if(Selected==null || session!=null) return;
             try
             {
-                if(!GameRunning()) SoloQuit.Prepare(Selected,PlayMode.HostLan);
+                if(!GameRunning())
+                {
+                    PerkVisibility.Restore(Selected);
+                    SoloQuit.Prepare(library,Selected,PlayMode.HostLan);
+                }
                 using(var dialog=new Coop(Selected,scale))
                     if(dialog.ShowDialog(this)==DialogResult.OK) Launch(dialog.Mode,dialog.Connection);
             }
             catch(Exception ex){Problem(ex.Message);}
         }
-        void Launch(PlayMode mode,LanOptions lan=null)
+        async void Launch(PlayMode mode,LanOptions lan=null)
         {
-            if(session!=null || Selected==null) return;
+            if(preparing || session!=null || Selected==null) return;
             try {
                 if(GameRunning()) {Problem("World at War is already running. Close it before starting another map.");return;}
                 if(saveTimer.Enabled) SaveFov();
-                session=new GameSession(library,Selected,mode,lan,Fov.Value);
+                recordingStatus="";recordingError=false;
+                Action<string,bool> report=mode==PlayMode.Solo && record.Checked?(Action<string,bool>)RecordingNotice:null;
+                var map=Selected;
+                int fov=Fov.Value;
+                if(mode==PlayMode.Solo && !map.Stock)
+                {
+                    preparing=true;
+                    Enabled=false;
+                    Notice("Preparing perk machine visibility  /  "+map.Title,false);
+                    try {session=await Task.Run(()=>new GameSession(library,map,mode,lan,fov,report));}
+                    finally {preparing=false;Enabled=true;}
+                }
+                else session=new GameSession(library,map,mode,lan,fov,report);
+                if(report!=null) recordingStatus="OBS  /  Waiting for gameplay";
                 UpdateSelection();launchTimer.Start();
-                Notice("Opening rift  /  "+Selected.Title,false);
+                Notice(session.LaunchWarning??("Opening rift  /  "+map.Title),session.LaunchWarning!=null);
             } catch(Exception e) {Problem(e.Message);}
+        }
+        void RecordingNotice(string message,bool error)
+        {
+            if(IsDisposed || Disposing || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)delegate{
+                    recordingStatus="OBS  /  "+message;
+                    recordingError=error;
+                    Notice(recordingStatus,error);
+                });
+            }
+            catch(InvalidOperationException){if(!IsDisposed && !Disposing) throw;}
         }
         void CheckGame()
         {
@@ -645,7 +1007,11 @@ namespace SummoningKey
                 session.Poll();
                 if(!session.Exited)
                 {
-                    if(waiting!=session.WaitingForSteam) Invalidate();
+                    if(waiting!=session.WaitingForSteam)
+                    {
+                        if(presence!=null) presence.Update(CurrentActivity());
+                        Invalidate();
+                    }
                     if(!closing && session.Closing) Notice("Closing World at War...",false);
                     return;
                 }
@@ -688,7 +1054,7 @@ namespace SummoningKey
             e.Graphics.InterpolationMode=InterpolationMode.HighQualityBicubic;
             Theme.Cover(e.Graphics,pictures[m.Stock && pictures.Length>1?1:0],new Rectangle(r.X+S(12),r.Y+S(13),S(66),S(43)));
             Theme.Write(e.Graphics,m.Title,strong,on?Theme.Accent:Theme.Light,new Rectangle(r.X+S(90),r.Y+S(10),r.Width-S(96),S(25)));
-            Theme.Write(e.Graphics,m.Issue!=null?"Check installation":(m.Stock?"Original":"Custom")+"   /   "+m.Size,small,
+            Theme.Write(e.Graphics,m.Issue!=null?"Check installation":m.SourceLabel+"   /   "+m.Size,small,
                 m.Issue!=null?Theme.Error:Theme.Muted,new Rectangle(r.X+S(90),r.Y+S(34),r.Width-S(96),S(21)));
             if ((e.State&DrawItemState.Focus)!=0 && List.Focused && ShowFocusCues) e.DrawFocusRectangle();
         }
@@ -704,10 +1070,13 @@ namespace SummoningKey
             int keyX=S(84)+TextRenderer.MeasureText(g,"SUMMONING",logo,Size.Empty,TextFormatFlags.NoPadding).Width+S(7);
             Theme.Write(g,"KEY",logo,Theme.Accent,new Rectangle(keyX,S(14),S(60),S(44)));
             Theme.Fill(g,Theme.Line,R(320,23,1,28));
-            Theme.Write(g,"World at War  /  Zombies",normal,Theme.Muted,R(341,15,w-774,43));
+            if(w>=1310) Theme.Write(g,"World at War  /  Zombies",normal,Theme.Muted,R(616,15,w-1126,43));
             bool ok=library.SetupIssue==null;
-            using(var dot=new SolidBrush(ok?Theme.Good:Theme.Error))g.FillEllipse(dot,R(w-424,34,8,8));
-            Theme.Write(g,ok?"Steam  /  WaW":"Setup required",strong,ok?Theme.Good:Theme.Error,R(w-406,18,162,38));
+            if(w>=1110)
+            {
+                using(var dot=new SolidBrush(ok?Theme.Good:Theme.Error))g.FillEllipse(dot,R(w-497,34,8,8));
+                Theme.Write(g,ok?"Steam  /  WaW":"Setup required",strong,ok?Theme.Good:Theme.Error,R(w-479,18,126,38));
+            }
             Theme.Write(g,"Installed maps",faceTitle,Theme.Light,R(24,89,239,36));
             Theme.Write(g,List.Items.Count.ToString("00"),mono,Theme.Muted,R(286,91,38,34));
             Theme.Fill(g,Theme.Background,R(24,137,294,40));Theme.Edge(g,Theme.Line,R(24,137,294,40));
@@ -734,14 +1103,15 @@ namespace SummoningKey
                 Theme.Write(g,"SOLO FOV",kicker,Theme.Muted,R(372,h-185,96,26));
                 Theme.Write(g,Fov.Value+"\u00b0",large,Theme.Accent,R(w-96,h-186,64,28));
                 Theme.Fill(g,Theme.Line,R(372,h-142,w-404,1));
-                Theme.Write(g,"VANILLA",kicker,Theme.Accent,R(372,h-116,w-856,22));
+                Theme.Write(g,m.Stock?"VANILLA":"COMMUNITY",kicker,Theme.Accent,R(372,h-116,w-856,22));
                 Theme.Write(g,"Steam PC",small,Theme.Muted,R(372,h-93,w-856,22));
             }
             string hint=library.SetupIssue??(m==null?null:m.Issue);
             if(hint==null && library.Warnings.Count>0) hint=library.Warnings.Count+" scan warning(s)   /   See Map folders";
-            string footer=status!=""?status:session!=null?(session.WaitingForSteam?"Waiting for Steam  /  Choose Singleplayer if prompted":"World at War running  /  Steam"):
-                hint??("Library  /  "+library.Maps.Count(x=>!x.Stock)+" custom     "+library.Maps.Count(x=>x.Stock)+" original");
-            Theme.Write(g,footer,small,status!=""?(failed?Theme.Error:Theme.Good):session!=null||hint==null?Theme.Muted:Theme.Error,R(24,h-38,w-342,35));
+            string footer=status!=""?status:recordingStatus!=""?recordingStatus:session!=null?(session.WaitingForSteam?"Waiting for Steam  /  Choose Singleplayer if prompted":"World at War running  /  Steam"):
+                hint??("Library  /  "+library.Maps.Count(x=>!x.Stock)+" community     "+library.Maps.Count(x=>x.Stock)+" original");
+            Theme.Write(g,footer,small,status!=""?(failed?Theme.Error:Theme.Good):recordingStatus!=""?(recordingError?Theme.Error:Theme.Good):
+                session!=null||hint==null?Theme.Muted:Theme.Error,R(24,h-38,w-342,35));
             Theme.Write(g,"Ctrl+F  Search      F5  Refresh      Enter  Play",small,Theme.Muted,R(w-306,h-38,297,35));
             Theme.Fill(g,Theme.Panel,R(0,h,w,CreditHeight));
             Theme.Write(g,"Trisadox  /  364045616+Trisadox@users.noreply.github.com     |     THIS MATERIAL IS NOT MADE OR SUPPORTED BY ACTIVISION.",
@@ -750,6 +1120,7 @@ namespace SummoningKey
         protected override void Dispose(bool disposing)
         {
             if(disposing){
+                if(presence!=null){presence.Dispose();presence=null;}
                 closing.Cancel();
                 foreach(var w in watchers) w.Dispose();
                 rescan.Dispose();
@@ -766,11 +1137,21 @@ namespace SummoningKey
     static class Program
     {
         [STAThread]
-        public static void Main()
+        public static void Main(string[] args)
         {
+            if(args.Length==1 && args[0]=="--record-solo"){Environment.ExitCode=SoloRecording.Run();return;}
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new Manager(new Library(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))));
+            var library=new Library(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            try {EarlierName.MoveSettings(library);}
+            catch(Exception ex)
+            {
+                if(!(ex is IOException) && !(ex is UnauthorizedAccessException)) throw;
+                MessageBox.Show("Your saved settings could not be moved to\n"+library.Data+"\n\n"+ex.Message+
+                    "\n\nClose other copies of "+Application.ProductName+" and start it again.",
+                    Application.ProductName,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            }
+            Application.Run(new Manager(library));
         }
     }
 }

@@ -1,27 +1,50 @@
-SUMMONING KEY  |  Quick start
+SUMMONING KEY 1.1.0  |  Quick start
 Trisadox | 364045616+Trisadox@users.noreply.github.com
 THIS MATERIAL IS NOT MADE OR SUPPORTED BY ACTIVISION.
 
-1. Install Call of Duty: World at War in Steam on Windows. Start the regular
-   game once (not Multiplayer), reach the menu, then quit. Keep Steam open.
-2. Right-click the downloaded ZIP and choose Extract All. Open that folder.
-3. Double-click Summoning Key.exe. No administrator rights are required.
-4. If you see "Setup required", use Game folder. In Steam, right-click
-   World at War > Manage > Browse local files. Choose that exact folder.
-5. Pick an original map and click Play solo. Select the regular game in
-   Steam if prompted. Leave Summoning Key open until the game has closed.
+1. Run World at War once from Steam, choose Singleplayer / Co-op, reach
+   the menu and quit. Stay signed in to Steam.
+2. Right-click Summoning-Key-Windows.zip > Extract All. Open the extracted
+   folder and double-click Summoning Key.exe. Keep the 7zip folder beside
+   it. You don't need a separate 7-Zip installation or administrator rights.
+3. Choose Nacht der Untoten > Play solo. Choose the regular game in Steam
+   if asked. Leave Summoning Key open until WaW closes so it can restore
+   temporary settings and map files.
 
-For a custom map, install it from its original author first. The launcher
-does not include maps or install any other software. If you have a ZIP,
+Setup required? In Steam, right-click World at War > Manage > Browse local
+files. Choose that folder in Game folder, not the mods folder. Press F5.
+Requires Windows 10/11 x64 and .NET Framework 4.8 or later.
+Updating? Close WaW first, then the launcher. Extract the WHOLE new ZIP
+into a fresh folder. Your maps and settings do not need to be copied.
+
+Your in-game scoreboard name comes from the signed-in Steam account's
+display name. Each player should sign in to their own Steam account first.
+
+Optional: check Record solo before launching to save one 1440p60 MKV per
+attempt. Find videos under Map folders > OBS recordings. Requires Windows
+11, Steam WaW 1.7, 64-bit OBS Studio 32 and an AMD hardware AV1 encoder.
+For optional Discord activity, open Discord desktop, allow activity
+sharing and choose Discord > Enable in Summoning Key.
+
+For a custom map, choose Browse maps (Ctrl+B) to search for releases.
+Close WaW and click Install on a trusted release. When the installation
+finishes, choose Show installed > Play solo. Supported map packages are
+extracted without running the EXE. Download > Save as... keeps a copy.
+If your browser opens, finish the download and leave Install open. If it
+isn't detected, click Use downloaded file... and select the saved package.
+Use Release page for instructions and other links. If you have a ZIP,
 extract the map folder directly into this location (press Windows+R):
 %LOCALAPPDATA%\Activision\CoDWaW\mods
 
 Example: mods\ExampleMap\mod.ff, NOT mods\ExampleMap\ExampleMap\mod.ff.
 Use Refresh if needed. Try Open menu if a map needs its own start screen.
 
-Some community maps and their extra FOV / Quit to desktop features need
-T4M Enhanced R49. It is optional for the original maps. Read the release
+Some community maps, their FOV adjustment and the extra Quit to desktop
+button on original and compatible custom maps need T4M Enhanced R49.
+You can play the originals without T4M. Read the release
 instructions before installing: https://github.com/JBShady/T4M-Enhanced/releases/tag/r49
 
-Guide.txt covers co-op, graphics tuning, settings, backups and removal.
+For LAN games, everyone selects the same map > Co-op. Use Copy code to
+compare versions, then Setup guide for hosting and joining.
+Guide.txt covers recording, graphics tuning, settings, backups and removal.
 Help and updates: https://github.com/Trisadox/Summoning-Key

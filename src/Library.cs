@@ -14,6 +14,65 @@ namespace SummoningKey
 {
     internal enum PlayMode { Solo, Menu, HostLan, JoinLan }
 
+    internal static class SteamPlayer
+    {
+        internal static string Current(string steam)
+        {
+            object user=Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam\ActiveProcess","ActiveUser",null);
+            return user is int?Read(steam,unchecked((uint)(int)user)):null;
+        }
+
+        internal static string Read(string steam,uint user)
+        {
+            if(user==0) return null;
+            string file=Path.Combine(Path.GetDirectoryName(steam),"userdata",user.ToString(CultureInfo.InvariantCulture),
+                "config","localconfig.vdf");
+            if(!File.Exists(file)) return null;
+            // Only friends/PersonaName belongs to the active player. Nested records
+            // can contain other people's names, including on shared PCs.
+            int depth=0;
+            bool root=false,friends=false;
+            string section=null;
+            foreach(string raw in File.ReadLines(file,Encoding.UTF8))
+            {
+                string line=raw.Trim();
+                if(line=="{")
+                {
+                    if(depth==0) root=String.Equals(section,"UserLocalConfigStore",StringComparison.OrdinalIgnoreCase);
+                    if(depth==1) friends=String.Equals(section,"friends",StringComparison.OrdinalIgnoreCase);
+                    depth++;
+                    section=null;
+                }
+                else if(line=="}")
+                {
+                    if(--depth<=0) break;
+                    section=null;
+                }
+                else if(line.StartsWith("\"",StringComparison.Ordinal))
+                {
+                    if(root && friends && depth==2)
+                    {
+                        var persona=Regex.Match(line,@"(?i)^""PersonaName""\s+""((?:[^""\\]|\\.)*)""$");
+                        if(persona.Success) return Regex.Replace(persona.Groups[1].Value,@"\\."," ");
+                    }
+                    section=line.Length>=2 && line.IndexOf('"',1)==line.Length-1?line.Trim('"'):null;
+                }
+            }
+            return null;
+        }
+
+        internal static string ForGame(string display)
+        {
+            if(String.IsNullOrWhiteSpace(display)) return null;
+            // WaW parses '+' and ';' as command separators, even inside some quoted values.
+            string name=Regex.Replace(display.Normalize(NormalizationForm.FormKC),@"[^\p{L}\p{Nd}\p{M}_.!'()\[\]#@&-]+"," ").Trim();
+            // The in-game name editor allows 20 characters; clientInfo stores 32 bytes including NUL.
+            if(name.Length>20) name=name.Substring(0,20);
+            while(Encoding.UTF8.GetByteCount(name)>31) name=name.Substring(0,name.Length-1);
+            return String.IsNullOrWhiteSpace(name)?null:name.TrimEnd();
+        }
+    }
+
     internal sealed class Entry
     {
         public string Id, Folder, Mod, Origin, Description, Cover, Issue;
@@ -24,7 +83,27 @@ namespace SummoningKey
         public bool TrackSoloExit { get { return Stock || String.Equals(Id,BackroomsBundle.Mod,StringComparison.OrdinalIgnoreCase); } }
         public bool Community {get{return !TrackSoloExit;}}
         public int SpawnFov=65;
-        public string OriginalTitle, MatchChoice;
+        public string OriginalTitle, MatchChoice, InstalledFrom;
+        internal Listing ReleaseInfo;
+        internal bool MultiMap;
+        internal string SourceLabel
+        {
+            get {return Stock?"Original":ReleaseInfo!=null?ReleaseInfo.Source:Topic!=null?Listing.Ugx:"Local map";}
+        }
+        internal string SourceUrl
+        {
+            get {return ReleaseInfo!=null?ReleaseInfo.Url:Topic!=null?Topic.Url:null;}
+        }
+        internal string Badge
+        {
+            get
+            {
+                if(Stock) return "ORIGINAL MAP";
+                string author=ReleaseInfo!=null && ReleaseInfo.Source==Listing.Zm?ReleaseInfo.Info:
+                    SourceLabel==Listing.Ugx && Topic!=null?Topic.Author:null;
+                return (SourceLabel+(String.IsNullOrWhiteSpace(author)?"":"  /  "+author)).ToUpperInvariant();
+            }
+        }
         public MapArt[] Artwork=new MapArt[0];
         public Release Topic;
         public string Command { get { return "map " + Id; } }
@@ -33,15 +112,16 @@ namespace SummoningKey
 
     internal sealed class Library
     {
-        public readonly string Home, LocalMods, Steam, Preferences, FovPath, GalleryPath;
+        public readonly string Local, Home, LocalMods, Steam, Data, Preferences, FovPath, GalleryPath;
         internal readonly UgxCatalog Catalog;
+        internal List<Listing> Listings {get;private set;}
         public string Game;
         internal bool ScanIncomplete;
         public readonly List<Entry> Maps = new List<Entry>();
         public readonly List<string> Warnings = new List<string>();
         private static readonly StringComparer CI = StringComparer.OrdinalIgnoreCase;
-        private static readonly Regex SafeMapId = new Regex(@"\A[a-zA-Z0-9_][a-zA-Z0-9_.-]*\z");
-        private static readonly Regex SafeModFolder = new Regex(@"\A[a-zA-Z0-9_][a-zA-Z0-9_. -]*\z");
+        internal static readonly Regex SafeMapId = new Regex(@"\A[a-zA-Z0-9_][a-zA-Z0-9_.-]*\z");
+        internal static readonly Regex SafeModFolder = new Regex(@"\A[a-zA-Z0-9_][a-zA-Z0-9_. '-]*\z");
         private static readonly Regex MapKey = new Regex(@"(?im)(?:^|[\s{])""?map""?\s+""?([a-zA-Z0-9_.-]+)""?(?=\s|}|$)");
         private static readonly Regex TitleKey = new Regex(@"(?i)\bLongname""?\s+""([^""\r\n]{1,100})""");
         private static readonly Regex ModeKey = new Regex(@"(?i)\bgametype""?\s+""?([^""\r\n}]+)");
@@ -63,13 +143,14 @@ namespace SummoningKey
 
         public Library(string local,string steam=null)
         {
+            Local=local;
             Steam=steam??FindSteam();
             Home=Path.Combine(local,"Activision","CoDWaW");
             LocalMods=Path.Combine(Home,"mods");
-            // Retain existing installations' preferences and cached galleries.
-            Preferences = Path.Combine(local,"DeadAir","game-path.txt");
-            FovPath = Path.Combine(local,"DeadAir","fov.txt");
-            GalleryPath=Path.Combine(local,"DeadAir","Gallery");
+            Data=Path.Combine(local,"SummoningKey");
+            Preferences=Path.Combine(Data,"game-path.txt");
+            FovPath=Path.Combine(Data,"fov.txt");
+            GalleryPath=Path.Combine(Data,"Gallery");
             Catalog=new UgxCatalog(GalleryPath);
         }
 
@@ -158,7 +239,33 @@ namespace SummoningKey
                     }
                 } catch(Exception e) { if (!ReadError(e)) throw; Warnings.Add("Game maps: "+e.Message); }
             }
+            if(Maps.Any(m=>m.Community && m.Issue==null))
+            {
+                try {ApplyListings(MapIndex.Load(this));}
+                catch(Exception ex)
+                {
+                    if(!ReadError(ex)) throw;
+                    Warnings.Add("Cannot read release catalog: "+ex.Message);
+                    ApplyListings(new List<Listing>());
+                }
+            }
+            else Listings=null;
             Maps.Sort((a,b)=>a.Stock==b.Stock ? CI.Compare(a.Title,b.Title) : a.Stock.CompareTo(b.Stock));
+        }
+
+        internal void ApplyListings(List<Listing> rows)
+        {
+            Listings=rows;
+            MapIndex.ApplySources(Maps,rows);
+        }
+
+        internal Entry[] InspectPackage(string directory)
+        {
+            var before=Maps.Count;
+            ScanMod(directory,"WaW mods",new Dictionary<string,Entry>(CI));
+            var entries=Maps.Skip(before).ToArray();
+            Maps.RemoveRange(before,entries.Length);
+            return entries;
         }
 
         private void ScanRoot(string root,string origin,Dictionary<string,Entry> seen)
@@ -210,6 +317,10 @@ namespace SummoningKey
             string mod=Path.GetFileName(dir);
             if (mod.StartsWith("mp_",StringComparison.OrdinalIgnoreCase)) return;
             var files=new DirectoryInfo(dir).GetFiles();
+            var receipt=files.FirstOrDefault(f=>CI.Equals(f.Name,MapInstaller.Receipt) && f.Length<=8192);
+            string[] record=receipt==null?new string[0]:File.ReadAllLines(receipt.FullName);
+            string installedFrom=record.Length==0?null:record[0].Trim();
+            var snapshot=record.Length<2?null:MapIndex.Read(record[1]).FirstOrDefault(x=>x.Url==installedFrom && x.Source!=Listing.Zwr);
             var ffs=files.Where(f=>CI.Equals(f.Extension,".ff")).ToArray();
             var iwds=files.Where(f=>CI.Equals(f.Extension,".iwd")).ToArray();
             if (ffs.Length==0 && iwds.Length==0)
@@ -289,10 +400,11 @@ namespace SummoningKey
                 var level=levels.FirstOrDefault(f=>CI.Equals(f.Name,id+".ff"));
                 string issue=null;
                 if (!SafeMapId.IsMatch(id)) issue="Use a map ID with letters, digits, dots, underscores or hyphens, without spaces.";
-                else if (!SafeModFolder.IsMatch(mod)) issue="Start the mod folder with a letter, digit or underscore. Spaces, dots and hyphens are also allowed after that.";
+                else if (!SafeModFolder.IsMatch(mod)) issue="Start the mod folder with a letter, digit or underscore. Spaces, apostrophes, dots and hyphens are also allowed after that.";
                 else if (level==null || level.Length==0) issue="Missing or empty "+id+".ff. Check this map's installation.";
                 else if (broken) issue="An IWD archive could not be read. Check the map files.";
-                var item=new Entry { Title=title, Id=id, Mod=mod, Origin=origin, Folder=dir, Issue=issue,
+                var item=new Entry { Title=title, Id=id, Mod=mod, Origin=origin, Folder=dir, Issue=issue,InstalledFrom=installedFrom,
+                    ReleaseInfo=snapshot,MultiMap=ids.Count>1,
                     Bytes=ffs.Concat(iwds).Sum(f=>f.Length), Cover="custom",
                     Description="A locally installed Zombies map. Launch directly into solo play or load the mod menu first." };
                 if(item.Kino)
@@ -318,7 +430,7 @@ namespace SummoningKey
             }
         }
 
-        public ProcessStartInfo StartInfo(Entry entry,PlayMode mode,LanOptions lan=null,int fov=FieldOfView.Default)
+        public ProcessStartInfo StartInfo(Entry entry,PlayMode mode,LanOptions lan=null,int fov=FieldOfView.Default,string steamName=null)
         {
             if (SetupIssue!=null) throw new InvalidOperationException(SetupIssue);
             if (entry==null || !Maps.Contains(entry)) throw new InvalidOperationException("Select an installed map first.");
@@ -333,8 +445,10 @@ namespace SummoningKey
             if (!entry.Stock)
             {
                 string folder="mods/"+entry.Mod;
-                args+=" +set fs_game "+(folder.Contains(" ")?"\""+folder+"\"":folder);
+                args+=" +set fs_game "+(folder.Contains(" ") || folder.Contains("'")?"\""+folder+"\"":folder);
             }
+            string player=SteamPlayer.ForGame(steamName);
+            if(player!=null) args+=" +set name \""+player+"\"";
             if(mode==PlayMode.HostLan || mode==PlayMode.JoinLan)
             {
                 if(lan==null) throw new InvalidOperationException("Choose a LAN connection first.");
@@ -348,11 +462,28 @@ namespace SummoningKey
                     if (entry.Stock)
                     {
                         args+=" +set com_startupIntroPlayed 1";
-                        if(fov!=FieldOfView.Min) args+=" +set fs_game mods/"+FieldOfView.Mod;
+                        if(UsesHelper(entry,fov)) args+=" +set fs_game mods/"+FieldOfView.Mod;
                     }
-                    args+=" +set deadair_fov "+fov.ToString(CultureInfo.InvariantCulture);
-                    if(entry.Community) args+=ModFov.Arguments(fov,entry.SpawnFov);
-                    args+=" +map "+entry.Id;
+                    // Our own camera scripts set cg_fov, which T4M limits to 90 and then scales by
+                    // cg_fov_user. With T4M, hold the scripts at 65 so the view is only scaled once.
+                    bool scaled=ScalesView(entry);
+                    string scripted=(scaled && !entry.Community?FieldOfView.Min:fov).ToString(CultureInfo.InvariantCulture);
+                    args+=" +set sk_fov "+scripted;
+                    if(CI.Equals(entry.Id,BackroomsBundle.Mod)) args+=" +set "+EarlierName.Fov+" "+scripted;
+                    if(scaled) args+=ModFov.Arguments(fov,entry.SpawnFov);
+                    if(entry.Community)
+                    {
+                        // Direct +map and startup +exec can race the mod's asset load.
+                        // vstr queues the validated map command in WaW's frame loop.
+                        // sk_go runs once. Our account menu also calls it, and may use sk_again
+                        // if the map drops out before the player connects. See build_quit.py.
+                        string start="; map "+entry.Id+"\"";
+                        args+=" +set com_startupIntroPlayed 1 +set sk_state 1"+
+                            " +set sk_go \"set sk_go 0; set sk_state 2"+start+
+                            " +set sk_again \"set sk_again 0; set sk_state 3"+start+
+                            " +set sk_solo \"wait 180; vstr sk_go\" +vstr sk_solo";
+                    }
+                    else args+=" +map "+entry.Id;
                     break;
                 case PlayMode.Menu: break;
                 case PlayMode.HostLan:
@@ -374,9 +505,31 @@ namespace SummoningKey
             return new ProcessStartInfo(Steam,args) { WorkingDirectory=Path.GetDirectoryName(Steam),UseShellExecute=false };
         }
 
+        // T4M only loads our quit menu from a mod folder, so with T4M the original maps
+        // use the helper at every FOV. Without it, 65 FOV needs nothing beyond the base game.
+        internal bool UsesHelper(Entry entry,int fov)
+        {
+            return entry.Stock && (fov!=FieldOfView.Min || LoadsExtensions);
+        }
+
+        // Community maps rely on T4M for their FOV whether or not it can be recognised.
+        internal bool ScalesView(Entry entry)
+        {
+            return entry.Community || GraphicsContains("cg_fov_user");
+        }
+
+        internal bool LoadsExtensions {get{return GraphicsContains("\\mod_ex.ff");}}
+        internal bool SupportsLodBias {get{return GraphicsContains("version_t4me");}}
+
+        bool GraphicsContains(string text)
+        {
+            string path=Path.Combine(Game,"d3d9.dll");
+            return File.Exists(path) && Encoding.ASCII.GetString(File.ReadAllBytes(path)).Contains(text);
+        }
+
         internal IEnumerable<string> LogPaths(Entry entry,int fov=FieldOfView.Default)
         {
-            string folder=entry.Stock ? (fov==FieldOfView.Min?"main":Path.Combine("mods",FieldOfView.Mod)) : Path.Combine("mods",entry.Mod);
+            string folder=entry.Stock ? (UsesHelper(entry,fov)?Path.Combine("mods",FieldOfView.Mod):"main") : Path.Combine("mods",entry.Mod);
             yield return Path.Combine(Game,folder,"console.log");
             yield return Path.Combine(Home,folder,"console.log");
         }

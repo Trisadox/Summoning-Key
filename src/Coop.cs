@@ -28,7 +28,7 @@ namespace SummoningKey
                 file.Position=0;
                 using(var zip=new ZipArchive(file,ZipArchiveMode.Read))
                 {
-                    string stage=Path.Combine(mods,".deadair-"+Guid.NewGuid().ToString("N"));
+                    string stage=Path.Combine(mods,".summoning-key-"+Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(stage);
                     try {
                         foreach(string leaf in new[]{"mod.ff",Mod+".ff",Mod+"_patch.ff",Mod+".iwd"})

@@ -81,7 +81,7 @@ stock = raw.read_bytes()
 connect = b'CodeCallback_PlayerConnect()\n{'
 text = stock.replace(b'\r\n',b'\n')
 assert text.count(connect) == 1
-text = text.replace(connect, connect+b'\n\tself thread deadair_camera();')+b'\n'+hook
+text = text.replace(connect, connect+b'\n\tself thread sk_camera();')+b'\n'+hook
 config = csv.read_bytes() if csv.exists() else None
 old = ff.read_bytes() if ff.exists() else None
 try:

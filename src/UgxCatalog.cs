@@ -15,9 +15,10 @@ namespace SummoningKey
 {
     internal sealed class Release
     {
-        public readonly string Url,Title,Author,Key,Name;
-        public Release(string url,string title,string author)
+        public readonly string Url,Title,Author,Date,Key,Name;
+        public Release(string url,string title,string author,string date="")
         {
+            Date=date;
             Url=url;
             Key="ugx-"+url.TrimEnd('/').Split('/').Last();
             Title=title;
@@ -30,10 +31,11 @@ namespace SummoningKey
     internal sealed class UgxCatalog
     {
         const string Forum="https://www.ugx-mods.com/forum/";
-        static readonly Regex TopicUrl=new Regex(@"\Ahttps://www\.ugx-mods\.com/forum/(?:map-releases/29|ugx-team-releases/18)/[a-z0-9-]+/[0-9]+/\z");
+        internal static readonly Regex TopicUrl=new Regex(@"\Ahttps://www\.ugx-mods\.com/forum/(?:map-releases/29|ugx-team-releases/18)/[a-z0-9-]+/[0-9]+/\z");
         static readonly Regex Picture=new Regex(@"(?i)\Ahttps://(?:i\.postimg\.cc|i\.imgur\.com|i\.ibb\.co|images\.steamusercontent\.com|steamuserimages-a\.akamaihd\.net|www\.ugx-mods\.com)/[a-z0-9_./%+-]+\.(?:jpg|png|jpeg)\z");
         static readonly Regex ForumPicture=new Regex(@"\Ahttps://www\.ugx-mods\.com/forum/proxy\.php\?request=(https?%3A%2F%2F[a-z0-9_.%+-]{1,1024})&hash=[a-f0-9]{40}\z",RegexOptions.IgnoreCase);
         readonly Dictionary<string,Release> topics=new Dictionary<string,Release>();
+        readonly object updateLock=new object();
         readonly string folder;
         public IEnumerable<Release> All {get{return topics.Values.OrderBy(r=>r.Title);}}
         public UgxCatalog(string directory)
@@ -47,11 +49,15 @@ namespace SummoningKey
         }
         internal void ReadIndex(string data)
         {
+            lock(topics)
             foreach(string line in data.Split('\n'))
             {
                 var fields=line.TrimEnd('\r').Split('\t');
-                if(fields.Length!=3 || !TopicUrl.IsMatch(fields[0]) || fields[1].Length>240 || fields[2].Length>80) continue;
-                var release=new Release(fields[0],fields[1],fields[2]);
+                if(fields.Length<3 || fields.Length>4 || !TopicUrl.IsMatch(fields[0]) || fields[1].Length>240 || fields[2].Length>80) continue;
+                string date=fields.Length==4 && Regex.IsMatch(fields[3],@"\A\d{4}-\d{2}-\d{2}\z")?fields[3]:"";
+                var release=new Release(fields[0],fields[1],fields[2],date);
+                Release before;
+                if(date=="" && topics.TryGetValue(release.Key,out before)) release=new Release(fields[0],fields[1],fields[2],before.Date);
                 topics[release.Key]=release;
             }
         }
@@ -101,7 +107,11 @@ namespace SummoningKey
                 map.SpawnFov=angle;
             Release topic;
             if(map.MatchChoice=="local") return;
-            if(pref.Length==0 || !topics.TryGetValue(pref[0],out topic)) topic=Match(map);
+            if(pref.Length==0 || !topics.TryGetValue(pref[0],out topic))
+            {
+                topic=map.InstalledFrom!=null && TopicUrl.IsMatch(map.InstalledFrom)?
+                    topics.Values.FirstOrDefault(r=>r.Url==map.InstalledFrom):Match(map);
+            }
             if(topic==null) return;
             map.Topic=topic;
             if(map.Kino && topic.Key=="ugx-8435") return;
@@ -132,17 +142,26 @@ namespace SummoningKey
             ReadIndex(line);
         }
 
-        static byte[] Download(string url,int max,CancellationToken stop,bool image=false)
+        internal static byte[] Download(string url,int max,CancellationToken stop,bool image=false,bool directory=false)
         {
             stop.ThrowIfCancellationRequested();
             var request=(HttpWebRequest)WebRequest.Create(url);
-            request.UserAgent="Mozilla/5.0 SummoningKey/1.0";
+            request.UserAgent="Mozilla/5.0 SummoningKey/1.1";
             request.AllowAutoRedirect=false;
             request.AutomaticDecompression=DecompressionMethods.GZip|DecompressionMethods.Deflate;
-            request.Timeout=request.ReadWriteTimeout=10000;
+            request.Timeout=request.ReadWriteTimeout=directory?25000:10000;
             using(stop.Register(request.Abort))
             using(var response=(HttpWebResponse)request.GetResponse())
             {
+                if(directory && (int)response.StatusCode>=300 && (int)response.StatusCode<400)
+                {
+                    Uri next;
+                    if(!Uri.TryCreate(request.RequestUri,response.Headers["Location"],out next) ||
+                       next.GetLeftPart(UriPartial.Path)!=url || !Regex.IsMatch(next.Query,@"^\?doing_wp_cron=[0-9.]+$"))
+                        throw new InvalidDataException("Unexpected directory redirect.");
+                    response.Close();
+                    return Download(next.AbsoluteUri,max,stop);
+                }
                 // Some UGX proxy links serve an image; others redirect to the image host.
                 if(image && (int)response.StatusCode>=300 && (int)response.StatusCode<400)
                 {
@@ -177,31 +196,58 @@ namespace SummoningKey
         internal static string ParseBoard(string html)
         {
             var lines=new StringBuilder();
-            foreach(Match m in Regex.Matches(html,@"class=""subject-topic-link""><a href=""([^""]+)"">([^<]+)</a></h3>.{0,300}?class=""sub_info"">by <a [^>]+>([^<]+)</a>",RegexOptions.Singleline))
+            foreach(Match m in Regex.Matches(html,@"class=""subject-topic-link""><a href=""([^""]+)"">([^<]+)</a></h3>.{0,300}?class=""sub_info"">by <a [^>]+>([^<]+)</a>(?:,\s*<span class=""creator-post-time"">\s*<span title=""([^""]*)"")?",RegexOptions.Singleline))
             {
                 string url=m.Groups[1].Value;
                 if(!TopicUrl.IsMatch(url) || Regex.IsMatch(url,@"/(?:1173|2173|214)/$")) continue;
-                lines.AppendLine(url+"\t"+Plain(m.Groups[2].Value)+"\t"+Plain(m.Groups[3].Value));
+                string date=MapIndex.Day(m.Groups[4].Value);
+                lines.AppendLine(url+"\t"+Plain(m.Groups[2].Value)+"\t"+Plain(m.Groups[3].Value)+(date==""?"":"\t"+date));
             }
             if(lines.Length==0) throw new InvalidDataException("UGX board format changed.");
             return lines.ToString();
         }
         internal string UpdateIndex(CancellationToken stop)
         {
+            bool complete;
+            string result=UpdateIndex(stop,out complete);
+            if(!complete) throw new InvalidDataException("Some UGX pages were unavailable. Retry the update later.");
+            return result;
+        }
+        internal string UpdateIndex(CancellationToken stop,out bool complete)
+        {
+            lock(updateLock) return UpdateBoards(stop,out complete);
+        }
+        string UpdateBoards(CancellationToken stop,out bool complete)
+        {
             string file=Path.Combine(folder,"recent.tsv");
             var fresh=new StringBuilder();
+            bool partial=false;
+            HashSet<string> known;
+            lock(topics) known=new HashSet<string>(topics.Values.Select(t=>t.Url));
             foreach(string section in new[]{"map-releases/29/","ugx-team-releases/18/"})
             {
-                string html=Encoding.UTF8.GetString(Download(Forum+section,2000000,stop));
-                fresh.Append(ParseBoard(html));
+                string board=Forum+section;
+                // Find quiet new topics even when replies to older releases fill the active board.
+                MapIndex.ReadSection(delegate{
+                    for(int offset=0;offset<=2000;offset+=20)
+                    {
+                        string html=MapIndex.Page(board+(offset==0?"":offset.ToString())+";sort=first_post;desc",stop);
+                        string page=ParseBoard(html);
+                        fresh.Append(page);
+                        if(!html.Contains(board+(offset+20)) ||
+                            page.Split('\n').Where(l=>l.Trim()!="").All(l=>known.Contains(l.Split('\t')[0]))) break;
+                        if(stop.WaitHandle.WaitOne(350)) stop.ThrowIfCancellationRequested();
+                    }
+                },()=>partial=true,stop);
+                MapIndex.ReadSection(()=>fresh.Append(ParseBoard(MapIndex.Page(board,stop))),()=>partial=true,stop);
             }
+            if(fresh.Length==0) throw new InvalidDataException("No UGX releases found.");
             if(File.Exists(file)) fresh.Insert(0,File.ReadAllText(file));
-            string result=String.Join("\n",fresh.ToString().Split('\n').Select(s=>s.Trim()).Where(s=>s.Length>0)
-                .GroupBy(s=>s.Split('\t')[0]).Select(g=>g.Last()))+"\n";
-            stop.ThrowIfCancellationRequested();
-            Directory.CreateDirectory(folder);
-            File.WriteAllText(file,result);
-            return result;
+            var rows=fresh.ToString().Split('\n').Select(s=>s.Trim()).Where(s=>s.Length>0)
+                .GroupBy(s=>s.Split('\t')[0]).Select(g=>g.Last()).ToArray();
+            complete=!partial;
+            MapIndex.Save(file,rows,complete,stop);
+            return String.Join("\n",rows)+"\n";
         }
         static string UseHttps(string url)
         {
@@ -219,14 +265,18 @@ namespace SummoningKey
             }
             return Picture.IsMatch(url) && url.IndexOf("/Themes/",StringComparison.OrdinalIgnoreCase)<0;
         }
-        internal static IEnumerable<string> Images(string html)
+        internal static string FirstPost(string html)
         {
             var post=Regex.Match(html,@"<div id=""msg_\d+"" class=""post post-type-post"">");
             if(!post.Success) throw new InvalidDataException("Could not identify the UGX release post.");
             string body=html.Substring(post.Index);
             int end=body.IndexOf("class=\"ugx-reactions-wrapper\"",StringComparison.Ordinal);
             if(end<0) throw new InvalidDataException("UGX post boundary missing.");
-            body=body.Substring(0,end);
+            return body.Substring(0,end);
+        }
+        internal static IEnumerable<string> Images(string html)
+        {
+            string body=FirstPost(html);
             foreach(Match m in Regex.Matches(body,@"(?i)<img\b[^>]{0,500}?\bsrc=""([^""]+)"""))
             {
                 string url=UseHttps(WebUtility.HtmlDecode(m.Groups[1].Value));
@@ -235,13 +285,26 @@ namespace SummoningKey
             foreach(Match m in Regex.Matches(body,@"https://www\.youtube(?:-nocookie)?\.com/embed/([\w-]{11})\b"))
                 yield return "https://i.ytimg.com/vi/"+m.Groups[1].Value+"/hqdefault.jpg";
         }
-        internal int Fetch(Release topic,CancellationToken stop)
+        string CoverFile(Release topic){return Path.Combine(folder,topic.Key+"-cover.txt");}
+        internal static bool PublicCover(string url)
+        {
+            return !String.IsNullOrEmpty(url) && url.Length<=256 && (AllowedPicture(url) ||
+                Regex.IsMatch(url,@"\Ahttps://i\.ytimg\.com/vi/[a-zA-Z0-9_-]{11}/hqdefault\.jpg\z"));
+        }
+        internal string ReadCover(Release topic)
+        {
+            string path=CoverFile(topic);
+            if(!File.Exists(path)) return null;
+            string url=File.ReadAllText(path);
+            return PublicCover(url)?url:"";
+        }
+        internal int Fetch(Release topic,CancellationToken stop,bool coverOnly=false)
         {
             if(!TopicUrl.IsMatch(topic.Url)) throw new InvalidDataException("Invalid UGX release URL.");
             string html=Encoding.UTF8.GetString(Download(topic.Url,2500000,stop));
             Directory.CreateDirectory(folder);
             int count=0;
-            string error=null;
+            string error=null,cover="";
             foreach(string url in Images(html).Distinct().Take(12))
             {
                 stop.ThrowIfCancellationRequested();
@@ -254,6 +317,8 @@ namespace SummoningKey
                     {
                         if(photo.Width<400 || photo.Height<210 || photo.Width<photo.Height ||
                             photo.Width>photo.Height*3 || (long)photo.Width*photo.Height>16000000) continue;
+                        if(cover.Length==0 && PublicCover(url)) cover=url;
+                        if(coverOnly) {count++;break;}
                         int w=Math.Min(photo.Width,1280), h=w*photo.Height/photo.Width;
                         using(var thumb=new Bitmap(photo,w,h))
                         {
@@ -275,6 +340,7 @@ namespace SummoningKey
                 }
             }
             if(count==0 && error!=null) throw new InvalidDataException(error);
+            if(count>0) File.WriteAllText(CoverFile(topic),cover);
             return count;
         }
     }
